@@ -21,12 +21,16 @@ async function main() {
     paper = score.getContext('2d');
   paper.scale(ratio, ratio);
   paper.imageSmoothingQuality = 'high';
+  const moving =
+    data.view === 'floating'
+      ? require('./floating').floating(data, path.dirname(manifest), ratio)
+      : null;
   const notes = data.events;
   let current,
     held = [],
     index = 0,
     flash = 0;
-  async function frame(t) {
+  async function classic(t) {
     let row = data.pages[Math.max(0, upper(data.pages, t, 'start') - 1)];
     if (row !== current) {
       const image = await loadImage(path.resolve(path.dirname(manifest), row.image));
@@ -53,6 +57,10 @@ async function main() {
       c.stroke();
       glow(c, x, y, r * 0.82, r * 0.78, '#ffffffdf');
     }
+  }
+  async function frame(t) {
+    if (moving) await moving(c, t);
+    else await classic(t);
     flash *= Math.exp(-1 / data.fps / 0.15);
     while (index < notes.length && notes[index].start <= t) {
       const n = notes[index++];

@@ -91,11 +91,12 @@ def plan(piece):
             pitch=n.p,
             hand=n.h,
             velocity=n.v,
-            start=round(piece.time(n.q), 6),
-            end=round(piece.time(n.q + n.d), 6),
+            start=round(piece.played(n)[0], 6),
+            end=round(piece.played(n)[1], 6),
         )
         for n in piece.notes
     ]
+    events.sort(key=lambda e: (e["start"], e["pitch"]))
     wrists = {h: solve_hand(events, h, piece.warnings) for h in "LR"}
     lo, hi = min(xkey(n.p) for n in piece.notes), max(xkey(n.p) for n in piece.notes)
     count = min(52, max(23, int(hi - lo + 6)))

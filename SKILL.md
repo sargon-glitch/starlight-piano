@@ -1,11 +1,13 @@
 ---
 name: starlight-piano
-description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and animated translucent hands on a piano. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、音频转谱、星空流星钢琴，默认无舞者。
+description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and animated translucent hands on a piano. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、音频转谱、钢琴扒谱、悬浮跟谱、录音对齐、星空流星钢琴，默认无舞者。
 ---
 
 # 暮色钢琴
 
 将用户提供的曲子做成可播放的钢琴视频，附上可编辑的谱和 MIDI。上方五线谱跟随音符点亮，中间的晚霞城市保留空景，流星偶尔划过。下方的半透明双手随实际音高和节奏弹奏。左手暖金，右手淡紫。默认不放舞者、片头、账号名、字幕和水印。
+
+用户希望悬浮跟谱、镜头跟随、移动谱面或音符飞行时选 `--view floating`，先看一段含换行位置的样片。该模式在同一条连续大谱表上分手连出弧形光轨。偏好静止读谱、练习跟弹或未指定外观时，保留原版分行视图 `--view classic`。
 
 ## 执行顺序
 
@@ -25,14 +27,24 @@ python scripts/render.py "/path/piece.musicxml" --out "/path/final" --size 1080
 
 将输入路径替换为 .mid、.midi、.mxl 或 .json 即可。双谱表 MusicXML 采用上右下左，两条含音符的 MIDI 轨按音区分手。单轨输入会推算左右手。指定 `--split 60` 会强制以中央 C 为右手下限，仅在适合该曲时使用。尊重谱内速度。没有速度标记时先参考曲风与用户给出的速度，脚本默认每分钟 120 个四分音符。手动 `--bpm` 会覆盖变速。
 
+### 同时给了乐谱和演奏录音
+
+```bash
+python scripts/render.py "/path/score.musicxml" --recording "/path/take.wav" --align --view floating --out "/path/follow"
+```
+
+先确认两份材料是同一调、同一段编配。使用 `--align`，保留谱面和原录音，按起音组推断时间轴。查看 `timeline.json` 内的 `alignment`，区分匹配的起音组数和独立匹配的音符数。检查 `fromScore` 中沿用乐谱的音，抽查重复段与最后一拍。匹配不足时检查漏掉的反复、移调或删节，不要强行导出。原本同步的演奏 MIDI 加原声时，直接使用 `--recording` 即可。
+
 ### 音频
+
+钢琴独奏优先用已经安装的专用模型。需要安装时按 [模型与对齐说明](references/piano-model.md) 运行 `python scripts/fetch_model.py`，约 154 MB。默认自动选择已安装的模型，未安装时用内置 Basic Pitch。可指定 `--engine piano` 或 `--engine basic`。钢琴模型产生的踏板候选默认另存，先复核再决定是否用 `--include-pedal`。已有 MIDI 的延音踏板优先保留。报告实际使用的引擎，避免把模型推断当成核实的演奏指法或踏板。
 
 ```bash
 python scripts/render.py "/path/solo.wav" --out "/path/transcription" --prepare-only
 python scripts/render.py "/path/transcription/performance.mid" --recording "/path/solo.wav" --out "/path/final"
 ```
 
-第一步读取原声，离线推断音符、速度和分手。检查 timeline.json 的 tempo、warnings 和 line-*.png，对照开头、中间和结尾的重拍。用用户提供的速度重新分析时，例如加 `--bpm 130`。误检余音时将 `--threshold` 从 0.70 提到 0.76，漏掉轻音时可试 0.58。检查结果后再选用。可编辑中间 MIDI 或换用校对好的带时间信息的 MIDI 进行第二步。原声是时间基准。若只需一次导出，直接用音频作为输入并省去 `--prepare-only`。混音、人声、混响、踏板和复杂和弦容易造成误差。无法保证还原原谱。
+第一步读取原声，离线推断音符、速度和分手。检查 timeline.json 的 tempo、warnings 和 line-*.png，对照开头、中间和结尾的重拍。用用户提供的速度重新分析时，例如加 `--bpm 130`。可用 `--fifths -3` 指定三个降号。误检余音时将 `--threshold` 从 0.70 提到 0.76，漏掉轻音时可试 0.58。检查结果后再选用。可编辑中间 MIDI 或换用校对好的带时间信息的 MIDI 进行第二步。原声是时间基准。若只需一次导出，直接用音频作为输入并省去 `--prepare-only`。混音、人声、混响、踏板和复杂和弦容易造成误差。无法保证还原原谱。
 
 ### 谱子照片、截图、扫描 PDF
 

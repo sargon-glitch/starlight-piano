@@ -6,3 +6,5 @@ out/
 .DS_Store
 
 .ruff_cache/
+
+piano.onnx

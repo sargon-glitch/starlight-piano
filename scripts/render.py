@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from engrave import pages, write_score
+from engrave import pages, ribbon, write_score
 from fingering import plan
 from piece import load, write_midi
 from sound import play
@@ -40,7 +40,38 @@ def main():
     p.add_argument(
         "--recording",
         type=Path,
-        help="use a pre-aligned recording alongside a corrected score or MIDI",
+        help="retain original recording, already synchronized unless --align is given",
+    )
+    p.add_argument(
+        "--engine",
+        choices=["auto", "basic", "piano"],
+        default="auto",
+        help="auto uses piano if installed locally",
+    )
+    p.add_argument(
+        "--piano-model", type=Path, help="path to verified optional piano ONNX file"
+    )
+    p.add_argument(
+        "--include-pedal",
+        action="store_true",
+        help="include inferred pedal candidates in MIDI after review",
+    )
+    p.add_argument(
+        "--align",
+        action="store_true",
+        help="align the score to matching attacks in --recording",
+    )
+    p.add_argument(
+        "--view",
+        choices=["classic", "floating"],
+        default="classic",
+        help="fixed systems or a continuously following score",
+    )
+    p.add_argument(
+        "--fifths",
+        type=int,
+        choices=range(-7, 8),
+        help="key signature for newly engraved scores, negative for flats",
     )
     p.add_argument("--sf2", type=Path, help="custom GM instrument bank")
     p.add_argument("--fps", type=int, choices=(24, 25, 30, 50, 60), default=30)
@@ -67,6 +98,10 @@ def main():
         a.seconds is not None and not 0.1 <= a.seconds <= 21600
     ):
         p.error("invalid threshold or seconds")
+    if a.align and not a.recording:
+        p.error("--align needs --recording and a matching score or MIDI")
+    if a.engine == "basic" and a.piano_model:
+        p.error("Use --engine piano with --piano-model")
     out = a.out.resolve()
     if source.parent == out or out.is_file():
         p.error("use a separate output directory")
@@ -76,7 +111,12 @@ def main():
         if not shutil.which(binary):
             p.error("Missing " + binary)
     out.mkdir(parents=True, exist_ok=True)
-    piece = load(source, a.bpm, a.split, a.threshold)
+    piece = load(source, a.bpm, a.split, a.threshold, a.engine, a.piano_model)
+    if a.fifths is not None:
+        if piece.written is not None:
+            p.error("Retain the written key signature in MusicXML")
+        piece.fifths = a.fifths
+    alignment = None
     if a.recording:
         if not a.recording.is_file() or a.recording.resolve().parent == out:
             p.error("Provide a separate recording outside the output folder")
@@ -101,16 +141,52 @@ def main():
         if not info.get("streams"):
             p.error("The recording has no audio stream")
         duration = float(info["format"]["duration"])
-        if abs(piece.time(piece.length) - duration) > 1.0:
+        if a.align:
+            from follow import align
+            from transcribe import analyze
+
+            attacks, duration, _, piece.pedal_candidates, piece.engine = analyze(
+                a.recording.resolve(), a.threshold, a.engine, a.piano_model
+            )
+            alignment = align(piece, attacks, duration)
+        elif abs(piece.time(piece.length) - duration) > 1.0:
             piece.warnings.append(
                 "Score length differs from recording by more than 1s. Review sync before sharing"
             )
         piece.duration = duration
+    if piece.engine == "piano":
+        candidates = [
+            {"time": round(time, 6), "cc64": value}
+            for time, value in piece.pedal_candidates
+        ]
+        (out / "pedal-candidates.json").write_text(
+            json.dumps(candidates, indent=1), encoding="utf-8"
+        )
+        if piece.pedal_candidates:
+            if piece.pedals:
+                piece.warnings.append(
+                    "Preserved written MIDI pedal. Inferred CC64 saved separately."
+                )
+            elif a.include_pedal:
+                piece.pedals = [
+                    (piece.quarter(t), v) for t, v in piece.pedal_candidates
+                ]
+                piece.warnings.append(
+                    "Included estimated pedal. Verify releases in performance.mid."
+                )
+            else:
+                piece.warnings.append(
+                    "Estimated pedal saved for review only. Use --include-pedal to export CC64."
+                )
+    elif a.include_pedal:
+        p.error("--include-pedal requires piano transcription of audio or --align")
     data = plan(piece)
     write_midi(piece, out / "performance.mid")
     xml = out / "score.musicxml"
     write_score(piece, xml, a.grid)
     data["pages"] = pages(piece, xml, out, a.grid)
+    if a.view == "floating":
+        data["ribbon"] = ribbon(piece, xml, out, a.grid)
     audio = (
         a.recording.resolve()
         if a.recording
@@ -128,6 +204,11 @@ def main():
         frames=frames,
         duration=length,
         tempo=piece.tempo,
+        lead=piece.lead,
+        view=a.view,
+        alignment=alignment,
+        engine=piece.engine or "score",
+        pedals=[[round(piece.time(q), 6), v] for q, v in piece.pedals],
         meter=piece.meter,
         meteors=a.meteors,
         sound=sound,
@@ -141,6 +222,10 @@ def main():
         f"{len(piece.notes)} notes / {len(data['pages'])} systems / {sound} / {length:.2f}s",
         flush=True,
     )
+    if alignment:
+        print(
+            f"Alignment: {alignment['matched']}/{alignment['groups']} attack groups matched ({piece.engine})"
+        )
     for warning in data["warnings"]:
         print("Review:", warning, file=sys.stderr)
     if a.prepare_only:

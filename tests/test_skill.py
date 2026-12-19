@@ -120,7 +120,7 @@ class SkillTests(unittest.TestCase):
     def test_audio(self):
         wav = self.out / "test.wav"
         play(self.song, wav)
-        recognized = load(wav, bpm=108, threshold=0.6)
+        recognized = load(wav, bpm=108, threshold=0.6, engine="basic")
         self.assertAlmostEqual(recognized.duration, self.song.duration, places=3)
         self.assertGreater(len(recognized.notes), 8)
         self.assertTrue(recognized.warnings)

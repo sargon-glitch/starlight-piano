@@ -54,7 +54,7 @@ def tempo_guess(strength):
     return max(scores, key=scores.get)
 
 
-def extract(source, threshold=0.70):
+def decode(source, rate):
     audio = subprocess.check_output(
         [
             "ffmpeg",
@@ -68,7 +68,7 @@ def extract(source, threshold=0.70):
             "-ac",
             "1",
             "-ar",
-            str(RATE),
+            str(rate),
             "-f",
             "f32le",
             "-",
@@ -77,6 +77,11 @@ def extract(source, threshold=0.70):
     sound = np.frombuffer(audio, dtype="<f4")
     if not len(sound) or np.max(abs(sound)) < 0.0001:
         raise ValueError("Recording is empty or silent")
+    return sound
+
+
+def extract(source, threshold=0.70):
+    sound = decode(source, RATE)
     duration = len(sound) / RATE
     frames, attacks = activations(sound / max(0.08, abs(sound).max()))
     lift = np.maximum(0.0, frames - np.pad(frames, ((3, 0), (0, 0)))[:-3])
@@ -115,3 +120,53 @@ def extract(source, threshold=0.70):
             "No stable notes detected. Try clean isolated piano or a lower --threshold."
         )
     return sorted(result), duration, int(tempo_guess(strength))
+
+
+def pulse(notes, fallback=100):
+    """Resolve half/double tempo by how attacks fit quarters and subdivisions."""
+    starts = np.asarray([float(n[0]) for n in notes])
+    starts = starts[np.r_[True, np.diff(starts) > 0.037]]
+    if len(starts) < 6 or np.ptp(starts) < 2.5:
+        return fallback
+    # A global estimate for regular playing only. A tempo map requires a score.
+    # Combine local inter-onset intervals with global phase coherence.
+    best = (-1, fallback)
+    times = starts - starts[0]
+    times = times[:2400]
+    for bpm in range(53, 187):
+        cycles = times * bpm / 60.0
+        d = cycles - np.rint(cycles)
+        local = np.diff(cycles)
+        pairs = np.mean(np.exp(-(((local - 1) / 0.09) ** 2))) + 0.64 * np.mean(
+            np.exp(-(((local - 0.5) / 0.08) ** 2))
+        )
+
+        def coherence(freq, d=d):
+            return abs(np.mean(np.exp(2j * np.pi * freq * d)))
+
+        rating = (
+            0.47 * pairs + 0.3 * coherence(1) + 0.42 * coherence(2) + 0.3 * coherence(4)
+        ) * np.exp(-0.4 * np.log(bpm / 108) ** 2)
+        best = max(best, (rating, bpm))
+    return int(best[1])
+
+
+def analyze(source, threshold=0.70, engine="auto", model=None):
+    from fetch_model import location
+
+    chosen = model or location()
+    if engine == "auto":
+        engine = "piano" if model or chosen.is_file() else "basic"
+    if engine == "piano":
+        from fetch_model import verify
+        from piano_model import extract_piano
+
+        if not chosen.is_file():
+            verify(chosen)
+        notes, duration, pedals = extract_piano(source, chosen, threshold)
+        fallback = 100
+    else:
+        notes, duration, fallback = extract(source, threshold)
+        pedals = []
+    guess = pulse(notes, fallback)
+    return notes, duration, guess, pedals, engine

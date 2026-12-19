@@ -20,6 +20,7 @@ class Note:
     v: int = 75
     h: str = ""
     spelling: str = ""
+    performance: tuple | None = None
 
 
 @dataclass
@@ -34,6 +35,9 @@ class Piece:
     title: str = ""
     written: object = None
     original_seconds: float = 0.0
+    lead: float = 0.0
+    engine: str = ""
+    pedal_candidates: list = field(default_factory=list)
 
     def finalize(self):
         self.notes.sort(key=lambda n: (n.q, n.p))
@@ -55,7 +59,8 @@ class Piece:
             self.tempo.insert(0, (0.0, 120.0))
         if any(bpm <= 0 or not math.isfinite(bpm) for _, bpm in self.tempo):
             raise ValueError("Invalid tempo")
-        elapsed, self.ticks, self.seconds, self.bpms = 0.0, [], [], []
+        self.pedals = sorted(dict.fromkeys(self.pedals), key=lambda v: v[0])
+        elapsed, self.ticks, self.seconds, self.bpms = self.lead, [], [], []
         for q, bpm in self.tempo:
             if self.ticks:
                 elapsed += (q - self.ticks[-1]) * 60 / self.bpms[-1]
@@ -64,6 +69,22 @@ class Piece:
             self.bpms.append(bpm)
         self.duration = self.original_seconds or self.time(self.length) + 0.72
         return self
+
+    def played(self, n):
+        return n.performance or (self.time(n.q), self.time(n.q + n.d))
+
+    def clock(self, points):
+        self.ticks = [q for q, t in points]
+        self.seconds = [t for q, t in points]
+        self.bpms = [
+            60 * (q2 - q) / (t2 - t) for (q, t), (q2, t2) in zip(points, points[1:])
+        ]
+        self.bpms.append(self.bpms[-1])
+        self.lead = self.seconds[0]
+
+    def quarter(self, t):
+        i = max(0, bisect_right(self.seconds, t) - 1)
+        return max(0, self.ticks[i] + (t - self.seconds[i]) * self.bpms[i] / 60)
 
     def time(self, q):
         i = max(0, bisect_right(self.ticks, q) - 1)
@@ -262,7 +283,7 @@ def from_xml(path, force_split=False):
     return piece
 
 
-def load(path, bpm=None, split=None, threshold=0.70):
+def load(path, bpm=None, split=None, threshold=0.70, engine="auto", model=None):
     suffix = path.suffix.lower()
     if suffix == ".json":
         piece = from_json(path)
@@ -283,14 +304,22 @@ def load(path, bpm=None, split=None, threshold=0.70):
         ".mp4",
         ".mov",
     ):
-        from transcribe import extract
+        from transcribe import analyze
 
-        found, duration, guess = extract(path, threshold)
+        found, duration, guess, pedals, engine = analyze(path, threshold, engine, model)
+        lead = found[0][0]
         rate = (bpm or guess) / 60
         piece = Piece(
-            tempo=[(0.0, rate * 60)], original_seconds=duration, length=duration * rate
+            tempo=[(0.0, rate * 60)],
+            original_seconds=duration,
+            length=(duration - lead) * rate,
+            lead=lead,
+            engine=engine,
+            pedal_candidates=pedals,
         )
-        piece.notes = [Note(a * rate, (b - a) * rate, p, v) for a, b, p, v in found]
+        piece.notes = [
+            Note((a - lead) * rate, (b - a) * rate, p, v) for a, b, p, v in found
+        ]
         piece.warnings.append(
             f"Audio transcription is approximate. Review attacks, hands and {rate * 60:g} BPM"
         )
@@ -319,6 +348,8 @@ def load(path, bpm=None, split=None, threshold=0.70):
 def write_midi(piece, path):
     mf = mido.MidiFile(type=1, ticks_per_beat=960)
 
+    delay = piece.lead * piece.bpms[0] / 60
+
     def track(items):
         t, last = mf.add_track(), 0
         for q, pri, msg in sorted(items, key=lambda v: v[:2]):
@@ -328,7 +359,7 @@ def write_midi(piece, path):
             last = tick
         t.append(
             mido.MetaMessage(
-                "end_of_track", time=max(0, round(960 * piece.length) - last)
+                "end_of_track", time=max(0, round(960 * (piece.length + delay)) - last)
             )
         )
 
@@ -356,25 +387,32 @@ def write_midi(piece, path):
             (0.0, 0, mido.MetaMessage("key_signature", key=keyname)),
         ]
         + [
-            (q, 1, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))
-            for q, bpm in piece.tempo
+            (
+                q + delay if q else 0,
+                1,
+                mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)),
+            )
+            for q, bpm in zip(piece.ticks, piece.bpms)
         ]
     )
     for channel, h in enumerate("RL"):
         events = [(0.0, 0, mido.MetaMessage("track_name", name=h))]
         for n in piece.notes:
             if n.h == h:
+                at, off = n.q, n.q + n.d
+                if n.performance:
+                    at, off = map(piece.quarter, n.performance)
                 events.extend(
                     [
                         (
-                            n.q,
+                            at + delay,
                             3,
                             mido.Message(
                                 "note_on", note=n.p, velocity=n.v, channel=channel
                             ),
                         ),
                         (
-                            max(n.q + 1 / 960, n.q + n.d),
+                            max(at + 1 / 960, off) + delay,
                             1,
                             mido.Message("note_off", note=n.p, channel=channel),
                         ),
@@ -383,7 +421,7 @@ def write_midi(piece, path):
         for q, v in piece.pedals:
             events.append(
                 (
-                    q,
+                    q + delay,
                     2,
                     mido.Message(
                         "control_change", control=64, value=v, channel=channel

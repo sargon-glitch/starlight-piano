@@ -123,12 +123,35 @@ def coords(svg, times):
                 if not glyph or uid not in times:
                     continue
                 x, y = shift(glyph[0])
-                q, end = times[uid]
-                heads.append((q, end, "R" if index == 0 else "L", x + ox + 110, y + oy))
+                q, end, pitch = times[uid]
+                heads.append(
+                    (q, end, "R" if index == 0 else "L", x + ox + 110, y + oy, pitch)
+                )
     return heads, width, height
 
 
-def pages(piece, xml, directory, grid=4):
+def performance_index(piece, grid):
+    indexed = defaultdict(list)
+    for n in piece.notes:
+        indexed[n.h, round(n.q * grid), n.p].append(n)
+    return indexed
+
+
+def note_times(piece, grid, indexed, q, end, hand, pitch):
+    at, off = piece.time(q), piece.time(end)
+    if piece.written is None or piece.engine:
+        # A rolled chord can occupy one printed column. Its member pitches
+        # retain their individual onset/release times on the audio clock.
+        nearby = indexed.get((hand, round(q * grid), pitch))
+        if nearby:
+            if piece.written is not None:
+                nearby = [n for n in nearby if abs(n.q - q) < 1e-5]
+            if nearby:
+                return [piece.played(n) for n in nearby]
+    return [(at, off)]
+
+
+def engraving(xml, floating=False):
     tool = verovio.toolkit()
     tool.setOptions(
         {
@@ -150,18 +173,38 @@ def pages(piece, xml, directory, grid=4):
             "breaks": "auto",
         }
     )
+    if floating:
+        tool.setOptions(
+            {
+                "breaks": "none",
+                "adjustPageWidth": True,
+                "pageMarginTop": 8,
+                "pageMarginBottom": 8,
+                "pageMarginLeft": 38,
+                "pageMarginRight": 14,
+                "spacingStaff": 5,
+                "spacingLinear": 0.54,
+            }
+        )
     if not tool.loadFile(str(xml)) or not tool.getPageCount():
         raise ValueError("Verovio could not engrave this score")
     times = {}
     for evt in tool.renderToTimemap():
         for uid in evt.get("on", []):
-            times[uid] = [evt["qstamp"], evt["qstamp"] + 0.3]
+            times[uid] = [
+                evt["qstamp"],
+                evt["qstamp"] + 0.3,
+                tool.getMIDIValuesForElement(uid).get("pitch"),
+            ]
         for uid in evt.get("off", []):
             if uid in times:
                 times[uid][1] = evt["qstamp"]
-    indexed = defaultdict(list)
-    for n in piece.notes:
-        indexed[n.h, round(n.q * grid)].append(n)
+    return tool, times
+
+
+def pages(piece, xml, directory, grid=4):
+    tool, times = engraving(xml)
+    indexed = performance_index(piece, grid)
     results = []
     for i in range(1, tool.getPageCount() + 1):
         root = etree.fromstring(
@@ -194,21 +237,17 @@ def pages(piece, xml, directory, grid=4):
         name = f"line-{i:04d}.png"
         ink.save(directory / name)
         cues = []
-        for q, end, hand, x, y in glyphs:
-            at, off = piece.time(q), piece.time(end)
-            nearby = indexed.get((hand, round(q * grid)))
-            if nearby and piece.written is None:
-                at = min(piece.time(n.q) for n in nearby)
-                off = min(max(piece.time(n.q + n.d) for n in nearby), off + 0.10)
-            cues.append(
-                [
-                    round(at, 5),
-                    round(max(at + 0.085, off), 5),
-                    round(ox + (x * W / w - box[0]) * ratio, 2),
-                    round(oy + (y * H / h - box[1]) * ratio, 2),
-                    hand,
-                ]
-            )
+        for q, end, hand, x, y, pitch in glyphs:
+            for at, off in note_times(piece, grid, indexed, q, end, hand, pitch):
+                cues.append(
+                    [
+                        round(at, 6),
+                        round(max(at + 0.085, off), 6),
+                        round(ox + (x * W / w - box[0]) * ratio, 2),
+                        round(oy + (y * H / h - box[1]) * ratio, 2),
+                        hand,
+                    ]
+                )
         results.append(
             dict(
                 image=name,
@@ -225,3 +264,83 @@ def pages(piece, xml, directory, grid=4):
         raise ValueError("No timed noteheads found. Check your piano staves.")
     results[0]["start"] = 0.0
     return results
+
+
+def ribbon(piece, xml, directory, grid=4):
+    """Render one continuous system in bounded-width tiles for the moving view."""
+    tool, times = engraving(xml, True)
+    indexed = performance_index(piece, grid)
+    if tool.getPageCount() != 1:
+        raise ValueError("Could not format continuous score. Use --view classic.")
+    root = etree.fromstring(
+        tool.renderToSVG(1).encode(),
+        etree.XMLParser(resolve_entities=False, no_network=True),
+    )
+    for obj in root.xpath('.//*[@class="tempo"]'):
+        obj.getparent().remove(obj)
+    glyphs, w, h = coords(etree.tostring(root, encoding="unicode"), times)
+    if not glyphs:
+        raise ValueError("No timed noteheads found in continuous system")
+    height = 196
+    scale = height / h
+    width = w * scale
+    cues = []
+    for q, end, hand, x, y, pitch in glyphs:
+        for at, off in note_times(piece, grid, indexed, q, end, hand, pitch):
+            cues.append(
+                [
+                    round(at, 6),
+                    round(max(at + 0.085, off), 6),
+                    round(x * scale, 3),
+                    round(y * scale, 3),
+                    hand,
+                    pitch,
+                ]
+            )
+    # Work in the nested SVG units. Exclude distant measures from each tile
+    # so long performances don't need an enormous, single bitmap.
+    inner = root.xpath('.//*[@class="definition-scale"]')[0]
+    inner.set("width", "100%")
+    inner.set("height", "100%")
+    inner.set("preserveAspectRatio", "none")
+    measures = []
+    for obj in root.xpath('.//*[@class="measure"]'):
+        lines = obj.xpath('./*[@class="staff"]/*[local-name()="path"]')
+        if lines:
+            pts = re.findall(r"[ML]\s*(-?[\d.]+)", lines[0].get("d", ""))
+            if len(pts) >= 2:
+                measures.append((obj, float(pts[0]), float(pts[-1])))
+    tiles = []
+    for offset in range(0, int(width) + 1, 1280):
+        length = min(width - offset, 1280)
+        if length <= 0:
+            break
+        left, right = offset / scale, (offset + length) / scale
+        for obj, x0, x1 in measures:
+            if x0 > right + 4000 or x1 < left - 4000:
+                obj.set("display", "none")
+            else:
+                obj.attrib.pop("display", None)
+        # Two logical pixels of bleed protect antialiasing at the seams.
+        pad = 2
+        inner.set("viewBox", f"{left - pad / scale} 0 {(length + 2 * pad) / scale} {h}")
+        root.set("viewBox", f"0 0 {length + 2 * pad} {height}")
+        root.set("preserveAspectRatio", "none")
+        png = cairosvg.svg2png(
+            bytestring=etree.tostring(root),
+            output_width=round((length + 2 * pad) * 2),
+            output_height=height * 2,
+        )
+        mask = Image.open(BytesIO(png)).convert("RGBA").getchannel("A")
+        ink = Image.new("RGBA", mask.size, (239, 237, 255, 0))
+        ink.putalpha(mask)
+        name = f"ribbon-{len(tiles) + 1:04d}.png"
+        ink.save(directory / name)
+        tiles.append(dict(image=name, x=offset, w=length))
+    return dict(
+        tiles=tiles,
+        notes=sorted(cues),
+        radius=round(111 * scale, 4),
+        height=height,
+        width=width,
+    )
