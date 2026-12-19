@@ -1,5 +1,7 @@
 # 暮色钢琴 · Starlight Piano
 
+[下载 v1.7.1](https://github.com/sargon-glitch/starlight-piano/archive/refs/tags/v1.7.1.zip) · [智能体使用说明](SKILL.md) · [English quick start](#english-quick-start) · [MIT](LICENSE)
+
 把钢琴谱或独奏录音做成带声音的 MP4。上方五线谱逐音点亮，中间是晚霞中的城市与偶尔划过的流星，下方的水晶手按新曲谱演奏。左手反射暖橙键光，右手反射淡紫键光。天空保持空景，全程无舞者。
 
 ![暮色来信悬浮跟谱截帧](examples/floating.jpg)
@@ -13,6 +15,17 @@
 **原创示例文件**　·　[MusicXML](examples/dusk.musicxml)　·　[MIDI](examples/dusk.mid)　·　[输入文件](examples/dusk.json)
 
 ## 当作 Skill 使用
+
+支持 Agent Skills 且能执行本地命令的智能体可以加载本项目。复制下面这段话给智能体即可开始。
+
+> 请从 https://github.com/sargon-glitch/starlight-piano 获取 v1.7.1，阅读 README.md 和 SKILL.md，在独立环境安装依赖。用 examples/dusk.musicxml 渲染前 6 秒的水晶手悬浮跟谱视频，运行 scripts/check-hands.js 检查触键，返回 MP4、MIDI 和 MusicXML。
+
+下载 ZIP 后，将解压出的顶层目录改名为 `starlight-piano`。使用 Git 时可以直接运行以下命令。
+
+```bash
+git clone --depth 1 --branch v1.7.1 https://github.com/sargon-glitch/starlight-piano.git
+cd starlight-piano
+```
 
 将整个 `starlight-piano` 文件夹放入支持 Agent Skills 的客户端。以 Codex 为例，用户目录为 `~/.agents/skills/starlight-piano/`，该目录下一层应能直接看到 `SKILL.md`。也可把这个文件夹放在项目根目录的 `.agents/skills/` 下。重新载入技能后，附上音乐或谱子并说明需求。
 
@@ -132,6 +145,29 @@ python scripts/read_sheet.py sheet.pdf --out out/omr --audiveris
 - 面向 88 键钢琴。采用程序生成的曲面和屏幕空间折射，按音高和跨度推算指法。按键、声音和手腕都在同一时间线上，遇到大跳时提前抬手。快速交叉、超大和弦与同手六音以上可能出现简化，适合观看与跟谱，不宜当作老师核定的指法。
 - MIDI 和录音的谱面会量化节奏，同一手同一时刻的音组合成和弦，复杂复调会简化。原 MIDI 的发声时刻独立保留。仅录音转谱时使用一个参考速度。变速曲可给出同版乐谱并使用 `--align`，或使用带速度图的 MIDI。
 - 轻量模式使用随包提供的 [Spotify Basic Pitch](https://github.com/spotify/basic-pitch) 0.4.0 ONNX 模型。模型文件取自官方 Python wheel 的 `basic_pitch/saved_models/icassp_2022/nmp.onnx`，未修改。见 [Apache 2.0 许可](assets/BASIC-PITCH-LICENSE.txt) 和 [声明](assets/BASIC-PITCH-NOTICE.txt)。不含用户提供的视频、音轨、曲谱或第三方音色库。
+
+## English quick start
+
+Starlight Piano renders scores, MIDI and solo piano audio as a synchronized MP4 with scrolling sheet music and animated crystal hands. Agents with shell access can use the command line directly. For Agent Skills clients, install the entire folder as `starlight-piano` with [SKILL.md](SKILL.md) at its root.
+
+Use Python 3.11 or 3.12, Node.js 20+, npm, Cairo, FFmpeg with H.264/AAC support and ffprobe. FluidSynth and a GM soundfont improve synthesized piano audio. Run these commands in the project directory on macOS or Linux.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+npm ci --ignore-scripts --no-audit --no-fund
+python scripts/render.py examples/dusk.musicxml --hands crystal --view floating --fps 60 --seconds 6 --out out/first
+node scripts/check-hands.js out/first/timeline.json
+```
+
+Open `out/first/piano.mp4`. The same directory contains `performance.mid` and `score.musicxml`. For another piece, supply a MIDI, MusicXML or solo piano recording and choose a fresh output directory. Remove `--seconds 6` to render the whole piece. Review inferred notes and fingerings before using them for instruction. Scanned pages need optical music recognition or manual transcription first.
+
+## 许可与第三方资源 · License
+
+本项目的原创代码、文档和《暮色来信》示例采用 [MIT 许可证](LICENSE)，允许使用、修改、分发和商用。分发副本或实质性部分时请保留版权和许可声明。第三方模型、依赖和用户导入的曲谱、音视频各自适用其原有授权。
+
+Original code, documentation and the original Dusk examples are available under the [MIT License](LICENSE). The bundled Spotify Basic Pitch model retains its [Apache 2.0 license](assets/BASIC-PITCH-LICENSE.txt) and [NOTICE](assets/BASIC-PITCH-NOTICE.txt). Other dependencies, optional models and user media remain subject to their own terms.
 
 ## 测试
 

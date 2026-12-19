@@ -1,9 +1,12 @@
 ---
 name: starlight-piano
+license: MIT
 description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and score-driven articulated crystal piano hands with warm and violet reflections. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、保留原演奏视频里的手型、生成水晶手、自然手势、手腕律动、指尖电流、琴键跟拍、跨曲复用手型、原视频水晶手、音频转谱、钢琴扒谱、悬浮跟谱、录音对齐、星空流星钢琴，默认无舞者。
 ---
 
 # 暮色钢琴
+
+首次运行请先阅读 [README.md](README.md) 的安装说明。以下命令从包含本文件的技能目录执行。其他工作目录中的输入文件和输出目录建议用绝对路径。内置 Basic Pitch 模型遵循 [Apache 2.0 许可](assets/BASIC-PITCH-LICENSE.txt)。
 
 将用户提供的曲子做成可播放的钢琴视频，附上可编辑的谱和 MIDI。上方五线谱跟随音符点亮，中间的晚霞城市保留空景，流星偶尔划过。下方默认用同一套透明水晶手。左手带暖橙反光，右手带淡紫反光。默认不放舞者、片头、账号名、字幕和水印。
 
