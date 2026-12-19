@@ -25,10 +25,9 @@ const model = Object.freeze({
     [0.524, 0.022],
     [1.236, 0.26],
   ],
-  fan: [-2.815, -1.05, -0.121, 0.904, 2.07],
+  fan: [-2.475, -1.05, -0.121, 0.904, 2.07],
   curl: [0.22, -0.364, -0.59, -0.357, 0.06],
-  arch: [0, 1.01, 1.124, 1.012, 0.83],
-  thickness: [0.905, 0.952, 0.966, 0.898, 0.767],
+  thickness: [1.028, 0.952, 0.966, 0.898, 0.767],
 });
 const travel = (dt, d) => min(0.418, 0.151 + 0.035 * d, (0.8 + 0.16 * smooth((d - 2) / 4)) * dt);
 
@@ -40,6 +39,7 @@ function positive(x, width) {
 function tracks(data, hand) {
   const path = data.wrists[hand];
   if (!path.length) return null;
+  const dir = hand === 'R' ? 1 : -1;
   const digits = Array.from({ length: 5 }, () => []);
   for (const e of data.events) {
     if (e.hand !== hand || !e.finger) continue;
@@ -47,10 +47,16 @@ function tracks(data, hand) {
     // Legato and sustain can outlast the physical contact. Only shorten the
     // motion track. Preserve original key lights, pedal, audio and score.
     let off = e.end;
+    // In white-key units the neutral digits span -2 to +2. Allow a
+    // little over an octave across the outer pair when fully open.
+    const rest = dir * (e.finger - 3);
     const from = max(0, upper(path, e.start, 0) - 1);
     for (let k = from + 1; k < path.length && path[k][0] < off + 0.4; k++) {
       const [t, x] = path[k],
         [last, prior] = path[k - 1];
+      // A reachable held key can anchor the hand while other fingers play.
+      // Use the planner's 15 ms tolerance. Re-strikes still lift below.
+      if (t + 0.015 < off && abs(coord(e.pitch) - x - rest) <= 1.75) continue;
       const d = abs(x - prior);
       const lead = travel(t - last, d) * smooth((d - 0.36) / 1.9);
       if (lead && t - lead < off) {
@@ -69,7 +75,7 @@ function tracks(data, hand) {
     }
     list.push({ ...e, off, raised: black(e.pitch) });
   }
-  return { hand, dir: hand === 'R' ? 1 : -1, curve: wristCurve(path, digits), digits };
+  return { hand, dir, curve: wristCurve(path, digits), digits };
 }
 
 // The DP wrist values are comfortable centers, not mandatory key contacts.
@@ -177,7 +183,7 @@ function gesture(notes, t, j, board, dir) {
   const pre = b ? smooth(1 - before / 0.245) * smooth(before / 0.112) * smooth(after / 0.098) : 0;
   function point(e) {
     if (!e) return [0, 0, 0, 0];
-    const y = e.raised ? [114, 103, 97, 105, 114][j] : [183, 163, 154, 163, 175][j];
+    const y = e.raised ? [114, 103, 97, 105, 114][j] : [155, 163, 154, 163, 175][j];
     return [board.x(coord(e.pitch), y), y, e.raised ? 1 : 0, e.velocity / 127];
   }
   const p = point(a),
@@ -206,8 +212,113 @@ function gesture(notes, t, j, board, dir) {
   };
 }
 
+// Distances are measured in hand-local units, before camera projection.
+// A thumb has two phalanges, the four longer digits three each.
+const PHALANGES = Object.freeze(
+  [
+    [1.16, 0.945],
+    [1.234, 0.862, 0.701],
+    [1.336, 0.939, 0.745],
+    [1.258, 0.888, 0.72],
+    [1.138, 0.791, 0.668],
+  ].map(Object.freeze),
+);
+
+// Solve the intersection of two spheres. Project the preferred bending
+// direction onto the normal plane to select one point on the circle.
+// At full extension the knuckle follows the reach instead of lengthening
+// a phalanx or displacing a finger already on its key.
+function hinge(base, tip, a, b, pole) {
+  const diff = tip.map((t, k) => t - base[k]);
+  const distance = Math.hypot(...diff);
+  const axis = distance > 1e-6 ? diff.map((n) => n / distance) : [0, 0, -1];
+  const d =
+    distance - positive(distance - (a + b - 0.043), 0.161) + positive(0.93 - distance, 0.149);
+  const root = tip.map((t, k) => t - axis[k] * d);
+  const along = (a * a - b * b + d * d) / (2 * d);
+  const height = Math.sqrt(max(0, a * a - along * along));
+  const dot = pole.reduce((v, n, k) => v + axis[k] * n, 0);
+  let normal = pole.map((n, k) => n - dot * axis[k]);
+  if (Math.hypot(...normal) < 1e-5) {
+    normal = abs(axis[0]) < 0.85 ? [0, -axis[2], axis[1]] : [axis[1], -axis[0], 0];
+  }
+  const norm = Math.hypot(...normal);
+  normal = normal.map((n) => n / norm);
+  const joint = root.map((n, k) => n + along * axis[k] + height * normal[k]);
+  return { root, joint, axis, normal, along, height, d };
+}
+
+function thumbPath({ x, y, end, u, v, z, wristOffset, open }, f, arm) {
+  const [a, b] = PHALANGES[0];
+  const folded = smooth((2.56 + x) / 1.14);
+  const black = folded * f.raised * f.w;
+  const white = (1 - f.raised) * f.w;
+  // Fold a resting thumb toward the wrist when hands pass close together.
+  const rest = (1 - f.w) * smooth((x + 2.48) / 0.67);
+  const anchor = [u + 0.168 * wristOffset, v, -0.18 + z];
+  const base = [
+    u - 0.288 - 0.165 * black - 0.175 * open + 0.145 * wristOffset + 0.134 * rest,
+    v - 0.305 - 0.116 * open + 0.034 * black + 0.24 * white + 0.28 * rest,
+    -0.054 - 0.066 * black + 0.6 * z + 0.05 * arm.flex,
+  ];
+  const tip = [x, y, end];
+  // The thumb rolls onto its side as it tucks in beneath the palm.
+  const pole = [
+    -0.24 - 0.975 * black - 0.105 * folded + 0.26 * white + 0.2 * rest,
+    -0.615 + 0.115 * black + arm.yaw,
+    0.86,
+  ];
+  const { root, joint } = hinge(base, tip, a, b, pole);
+  return [
+    [u * 0.55 + 0.38 * wristOffset, v + 0.52, -0.19 + z, 0.365],
+    [...anchor, 0.404],
+    [...root, 0.389],
+    [...joint, 0.337],
+    [...tip, 0.298],
+  ];
+}
+function curvedFinger({ x, y, end, u, v, z, wristOffset, cant }, f, arm) {
+  const [a, b, c] = PHALANGES[f.j];
+  const tip = [x, y, end];
+  const extension = smooth((abs(x - u) - 1.07) / 1.27);
+  const base = [
+    u + 0.139 * extension * Math.sign(x - u),
+    v + 0.066 * extension,
+    z - 0.052 - 0.17 * extension,
+  ];
+  const distance = Math.hypot(...tip.map((t, k) => t - base[k]));
+  // The distal joint unfolds as the hand opens. Combine its two links
+  // into a chord, then solve the proximal joint in the same flexion plane.
+  const curl = smooth((a + b + c - distance) / 1.35);
+  const angle = 0.16 + curl * (0.94 + 0.04 * f.neighbor + 0.08 * f.pre);
+  const chord = Math.sqrt(b * b + c * c + 2 * b * c * Math.cos(angle));
+  const pole = [
+    1.25 * cant * (1 - 0.72 * f.w) +
+      0.13 * (1 - f.w) * arm.fingers[0].w * arm.fingers[4].w -
+      (0.007 + 0.003 * f.j) * (1 - f.w) +
+      0.048 * arm.forward * (f.j - 2.5),
+    -1,
+    0.028,
+  ];
+  const { root, joint, axis, normal, along, height, d } = hinge(base, tip, a, chord, pole);
+  const forward = (d - along) / chord,
+    up = height / chord;
+  const run = (b * (b + c * Math.cos(angle))) / chord;
+  const lift = (b * c * Math.sin(angle)) / chord;
+  const dip = joint.map(
+    (v, k) => v + (run * forward + lift * up) * axis[k] + (lift * forward - run * up) * normal[k],
+  );
+  return [
+    [u * 0.82 + 0.102 * wristOffset, v + 0.71, z - 0.24, 0.355],
+    [...root, 0.372],
+    [...joint, 0.351],
+    [...dip, 0.31],
+    [...tip, 0.268],
+  ];
+}
+
 function bones(f, arm) {
-  const { px, py, s, roll, yaw, attack, flex } = arm;
+  const { px, py, s, roll, yaw, flex } = arm;
   const { j, dir, w, press } = f;
   const x = (dir * (f.x - px)) / s,
     y = (f.y - py) / s;
@@ -224,73 +335,17 @@ function bones(f, arm) {
   const wristOffset = (arm.wristX * dir) / s;
   v += cant * u * 0.19;
   const z = roll * u + flex * 0.057;
-  const end = -1.13 - 0.66 * press + 0.24 * f.raised * w;
+  const end =
+    -1.445 -
+    0.345 * press +
+    0.24 * f.raised * w +
+    0.05 * f.height +
+    0.265 * smooth((abs(x - u) - 1.08) / 1.45);
   let path;
   if (!j) {
-    // The thumb opposes the other fingers from the side of the palm.
-    path = [
-      [u * 0.55 + 0.38 * wristOffset, v + 0.524, -0.19 + z, 0.394],
-      [u + 0.208 * wristOffset, v, -0.17 + z, 0.437 + 0.017 * open],
-      [
-        mix(u, x, 0.42) - 0.061,
-        mix(v, y, 0.56) - 0.027 - 0.024 * open - 0.023 * (1 - w),
-        -0.218 + z,
-        0.374,
-      ],
-      [
-        mix(u, x, 0.782),
-        mix(v, y, 0.812) - 0.059 - 0.036 * open - 0.022 * (1 - w),
-        end * 0.47,
-        0.298,
-      ],
-      [x, y, end, 0.279],
-    ];
+    path = thumbPath({ x, y, end, u, v, z, wristOffset, open }, f, arm);
   } else {
-    const spread = x - u;
-    const stretch = smooth((abs(spread) - 0.28) / 1.67);
-    const rise =
-      model.arch[j] *
-      (1 -
-        0.288 * press -
-        0.332 * stretch +
-        0.105 * f.pre +
-        0.086 * f.neighbor -
-        0.044 * f.impulse -
-        0.046 * attack);
-    // For an extended outer finger the PIP travels out along the key
-    // rather than forming a sharp right angle above its destination.
-    const spreadReach = stretch * smooth((x - u - 0.22) / 1.57);
-    const extended = mix(v, y, 0.306) - 0.26 - 0.04 * press;
-    const lifted = v - rise - positive(v - rise - y + 0.255, 0.157);
-    const crown = mix(lifted, min(v - 0.058, y - 0.214, extended), spreadReach * 0.9);
-    const knuckle = 0.031 * arm.forward + 0.056 * f.neighbor + 0.038 * f.pre;
-    const bend = (0.052 + 0.015 * j) * (1 - w);
-    const ax =
-      u +
-      spread * (0.393 + 0.102 * stretch) +
-      cant * (1 - 0.53 * w) -
-      bend +
-      knuckle * (j - 2.5) +
-      0.057 * dir * (1 - stretch) * (0.75 - w);
-    const bx =
-      u +
-      spread * (0.861 - 0.084 * stretch) +
-      cant * 0.5 * (1 - w) -
-      bend * 0.5 +
-      knuckle * (j - 2.5) * 0.58;
-    const k = abs(spread);
-    path = [
-      [u * 0.82 + 0.102 * wristOffset, v + 0.71, z - 0.24, 0.355],
-      [u, v, z - 0.052, 0.372],
-      [ax, crown, z + 0.025 - 0.093 * press, 0.351],
-      [
-        bx,
-        mix(crown, y, 0.319 + 0.077 * spreadReach) - min(0.181, 0.238 * k),
-        z - 0.52 - 0.07 * press,
-        0.31,
-      ],
-      [x, y, end, 0.268],
-    ];
+    path = curvedFinger({ x, y, end, u, v, z, wristOffset, cant }, f, arm);
   }
   f.path = path.map(([xx, yy, zz, r]) => [
     px + xx * s * dir,
@@ -302,7 +357,11 @@ function bones(f, arm) {
 
 function createRig(data, board) {
   const hands = ['L', 'R'].map((h) => tracks(data, h)).filter(Boolean);
-  const s = min(56.8, board.width * 1.15);
+  const idealScale = board.width * 1.15;
+  const s = min(56.8, idealScale);
+  // At close range the hand size is capped. Give the short thumb the
+  // same reach as in a wide shot by sharing the extra span with digit 5.
+  const closeReach = min(0.36, (2 * (idealScale - s)) / s);
   function targets(h, t) {
     const { dir } = h;
     const pos = position(h, t);
@@ -313,16 +372,26 @@ function createRig(data, board) {
     // Move the palm with an extended digit instead of stretching a finger
     // beyond its reach while a note is held during a change of position.
     let px = board.x(pos.x - dir * 0.11, py);
+    // A compact outer-finger chord can be approached with the palm
+    // farther over the thumb. Keep its outside joint free to flex.
+    const thumb = fingers[0],
+      little = fingers[4];
+    const span = abs(little.x - thumb.x) / board.width;
+    const pair = min(thumb.w, little.w) * smooth((5.8 - span) / 1.5);
+    px -= dir * s * pair * (0.05 + (0.059 + closeReach) * thumb.raised);
     let lower = 0,
       upperBound = 0;
     for (const f of fingers) {
       const dx = (dir * (f.x - px)) / s;
-      const lo = [-3.72, -2.32, -1.62, -0.76, 0.4][f.j];
+      const lo = [-2.89, -2.32, -1.62, -0.76, 0.4][f.j];
       // Keep the thumb visible below the index. A black key allows less
       // fore-aft separation, so leave more lateral room for opposition.
-      const hi = [-2.105 - 0.233 * f.raised, 0.24, 1.14, 2.27, 3.43][f.j];
-      lower = min(lower, (dx - lo) * f.w);
-      upperBound = max(upperBound, (dx - hi) * f.w);
+      const hi = [-1.87 + 0.092 * pair * f.raised, 0.24, 1.14, 2.27, 3.43][f.j];
+      // Let the palm follow the landing finger during a fast leap. A
+      // releasing finger should not pull it back toward the previous key.
+      const gripWeight = f.w * (0.31 + 0.69 * f.press);
+      lower = min(lower, (dx - lo) * gripWeight);
+      upperBound = max(upperBound, (dx - hi) * gripWeight);
     }
     px += dir * s * (lower + upperBound);
     px = max(1.87 * s, min(1280 - 1.87 * s, px));
@@ -345,7 +414,7 @@ function createRig(data, board) {
       r.px += repel;
     }
     for (const arm of all) {
-      const { dir, px, py, fingers, roll, yaw, tilt } = arm;
+      const { dir, px, py, fingers, yaw, tilt } = arm;
       const flat = all.length === 2 ? (all[1].px - all[0].px) / s : 10;
       const close = smooth((6.86 - flat) / 2.89);
       const cant = (px - 640) * 0.000452 + 0.146 * dir + 0.091 * tilt;
@@ -358,7 +427,7 @@ function createRig(data, board) {
           (arm.forward * 0.064 + arm.flex * 0.079 + arm.lift * 0.107) * (f.j ? 0.97 : -0.72);
         const restX =
           f.j === 0
-            ? model.fan[0] + close * 0.91 + 0.09 * arm.lift + 0.101 * arm.flex
+            ? model.fan[0] + close * 0.606 + 0.09 * arm.lift + 0.101 * arm.flex
             : model.fan[f.j] + dir * cant * (f.j === 4 ? 0.49 : 1);
         f.x = mix(px + dir * s * (restX - yaw * 0.58 + 0.075 * lead) + tilt * s * 0.103, f.x, f.w);
         f.y =
@@ -367,7 +436,7 @@ function createRig(data, board) {
               s *
                 (model.curl[f.j] +
                   yaw * (f.j - 2) * 0.89 +
-                  (f.j ? 0 : 0.73 * close) -
+                  (f.j ? 0 : 1.04 * close) -
                   f.neighbor * 0.165 +
                   tuck +
                   0.058 * lead),
@@ -387,6 +456,17 @@ function createRig(data, board) {
         }
       }
     }
+    // During a leap an airborne digit can get ahead of the moving palm.
+    // Keep it close until the last part of the approach. Both the limit
+    // and its derivative vanish at contact, even on a stretched octave.
+    for (const { dir, px, fingers } of all) {
+      for (const j of [0, 4]) {
+        const f = fingers[j],
+          side = j === 0 ? -dir : dir;
+        const excess = (side * (f.x - px)) / s - (j === 0 ? 3.03 : 3.32);
+        f.x -= side * s * positive(excess, 0.24) * (1 - f.press ** 4);
+      }
+    }
     // Retract an idle thumb when the opposite hand approaches. The hand
     // already playing a note takes priority, including in a wide octave.
     if (all.length === 2 && all[0].px < all[1].px) {
@@ -394,13 +474,13 @@ function createRig(data, board) {
         r = all[1].fingers[0];
       const giveL = 1 - l.w,
         giveR = 1 - r.w;
-      const d = 0.91 - (r.x - l.x) / s;
+      const d = 1.175 - (r.x - l.x) / s;
       const sep = s * positive(d, 0.51) * smooth(1 - abs(l.y - r.y) / (1.24 * s));
       const scale = 0.93 * s * Math.tanh(sep / (0.93 * s * max(0.4, giveL + giveR)));
       l.x -= scale * giveL;
       r.x += scale * giveR;
-      l.y += scale * giveL * 0.48;
-      r.y += scale * giveR * 0.48;
+      l.y += scale * giveL * 0.62;
+      r.y += scale * giveR * 0.62;
     }
     for (const arm of all) for (const f of arm.fingers) bones(f, arm);
     return all;
@@ -421,4 +501,4 @@ function createRig(data, board) {
   }
   return { sample, model, lights, camera: require('./piano-camera').cameraFor(hands, data) };
 }
-module.exports = { createRig };
+module.exports = { createRig, PHALANGES };

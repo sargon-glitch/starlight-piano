@@ -1,6 +1,6 @@
 {
   "name": "starlight-piano",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "private": true,
   "description": "Score, meteor skyline and articulated glass piano hands for offline video",
   "engines": {"node": ">=18"},

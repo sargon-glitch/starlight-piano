@@ -23,8 +23,11 @@ def solve_hand(performance, hand, warnings):
         if not groups or e["start"] - groups[-1][0]["start"] > 0.025:
             groups.append([])
         groups[-1].append(e)
+    # Re-articulating a bare fifth is different from playing two notes
+    # within a held chord or reaching for a later note during a legato run.
+    shapes = [tuple(sorted(e["pitch"] for e in group)) for group in groups]
     rows, alive = [], {}
-    for new in groups:
+    for index, new in enumerate(groups):
         t = new[0]["start"]
         alive = {p: e for p, e in alive.items() if e["end"] > t + 0.015}
         alive.update({e["pitch"]: e for e in new})
@@ -35,6 +38,16 @@ def solve_hand(performance, hand, warnings):
                 "Some stretches or overlapping releases exceed one hand. All keys remain lit"
             )
         pitches = sorted(alive, reverse=(sign < 0))
+        repeated_fifth = (
+            len(new) == len(pitches) == 2
+            and abs(pitches[0] - pitches[1]) == 7
+            and any(
+                0 <= other < len(groups)
+                and shapes[other] == shapes[index]
+                and abs(groups[other][0]["start"] - t) <= 1.25
+                for other in (index - 1, index + 1)
+            )
+        )
         states = []
         for fingers in combinations(range(5), len(pitches)):
             targets = [xkey(p) - sign * REST[f] for p, f in zip(pitches, fingers)]
@@ -47,16 +60,28 @@ def solve_hand(performance, hand, warnings):
                     if p % 12 in BLACK
                     else (0.14, 0.07, 0.08, 0.17, 0.32)
                 )[f]
+            # A stable outer pair can land as a unit even on two black
+            # keys. Keep this a preference, so an occupied digit or the
+            # approach to the next voicing can still outweigh it.
+            if repeated_fifth and fingers == (0, 4):
+                score -= 1.25 + (1.60 if pitches[0] % 12 in BLACK else 0.0)
             if len(pitches) == 1:
                 score += 0.17 * abs(fingers[0] - 2)
             mapping = dict(zip(pitches, fingers))
-            cost, parent = score, 0
+            # Prefer a playable held note, then the marked fingers, then
+            # the smoother path. Compare costs in that order.
+            missed = sum(
+                e["writtenFinger"] != mapping.get(e["pitch"], -1) + 1
+                for e in new
+                if "writtenFinger" in e
+            )
+            cost, parent = (0, missed, score), 0
             if rows:
                 dt = t - rows[-1][0]
                 prev = rows[-1][1]
 
                 def transition(s):
-                    last_palm, prior, base_cost, _ = s
+                    last_palm, prior, (switches, misses, base_cost), _ = s
                     delta = abs(palm - last_palm)
                     c = (
                         base_cost
@@ -66,10 +91,13 @@ def solve_hand(performance, hand, warnings):
                     )
                     for p, f in mapping.items():
                         if p in prior and f != prior[p]:
-                            c += 110 if alive[p]["start"] < t - 0.025 else 0.65
+                            if alive[p]["start"] < t - 0.025:
+                                switches += 1
+                            else:
+                                c += 0.65
                         elif f in prior.values() and p not in prior:
                             c += max(0, 1.4 - dt * 2)
-                    return c
+                    return switches, misses + missed, c
 
                 cost, parent = min((transition(s), j) for j, s in enumerate(prev))
             states.append((palm, mapping, cost, parent))
@@ -82,6 +110,12 @@ def solve_hand(performance, hand, warnings):
         for p, f in mapping.items():
             if "finger" not in alive[p] or abs(t - alive[p]["start"]) < 0.026:
                 alive[p]["finger"] = f + 1
+    for event in events:
+        if "writtenFinger" in event and event.get("finger") != event["writtenFinger"]:
+            warnings.append(
+                f"Check fingering conflict in {hand} at {event['start']:.3f}s, "
+                f"MIDI {event['pitch']}, written {event['writtenFinger']}"
+            )
     return wrist[::-1]
 
 
@@ -117,6 +151,10 @@ def plan(piece, *, infer_fingers=True, window=None):
         )
         for n in notes
     ]
+    if infer_fingers:
+        for n, event in zip(notes, events):
+            if n.written_finger is not None:
+                event["writtenFinger"] = n.written_finger
     events.sort(key=lambda e: (e["start"], e["pitch"]))
     if not infer_fingers:
         return {"events": events}

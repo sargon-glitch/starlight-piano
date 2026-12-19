@@ -30,6 +30,8 @@ assert(taper > 0.58 && taper < 0.64, 'wrist ratio');
 const piece = require(process.argv[2]);
 const report = inspect(piece);
 assert.equal(report.missing, 0);
+assert.equal(report.bones.samples, piece.frames * 28);
+assert(report.bones.maxRelativeError < 1e-10);
 assert.equal(report.attacks, piece.events.length);
 assert.equal(report.maxProjectedKeyErrorPx, 0);
 assert.equal(report.thumbProximityFrames, 0);

@@ -21,6 +21,7 @@ class Note:
     h: str = ""
     spelling: str = ""
     performance: tuple | None = None
+    written_finger: int | None = None
 
 
 @dataclass
@@ -227,7 +228,7 @@ def from_midi(path, force_split=False):
 
 def from_xml(path, force_split=False):
     from defusedxml import ElementTree as safe
-    from music21 import converter, key, meter, stream, tempo
+    from music21 import articulations, chord, converter, key, meter, stream, tempo
 
     if path.suffix.lower() == ".mxl":
         with zipfile.ZipFile(path) as archive:
@@ -264,12 +265,40 @@ def from_xml(path, force_split=False):
     if len(parts) == 2 and not force_split:
         piece.written = s
     for i, part in enumerate(parts):
+        # music21 collects chord fingerings low to high even when the
+        # source lists notes in reverse. Match that order before stripTies
+        # so both the motion plan and exported score use the same pairing.
+        for group in part.recurse().getElementsByClass(chord.Chord):
+            if any(isinstance(a, articulations.Fingering) for a in group.articulations):
+                ordered = sorted(group.notes, key=lambda n: n.pitch.ps)
+                if tuple(ordered) != group.notes:
+                    group.notes = ordered
         merged = part.stripTies(matchByPitch=True)
         for ev in merged.flatten().notes:
             if ev.duration.isGrace or ev.quarterLength <= 0:
                 piece.warnings.append("Grace notes are not played")
                 continue
-            for pp in ev.pitches:
+            # music21 merges chord members' technical marks. Only use a
+            # complete, one-to-one fingering in score order. Guessing a
+            # partial annotation could put a number on the wrong pitch.
+            marks = [
+                mark
+                for mark in ev.articulations
+                if isinstance(mark, articulations.Fingering)
+            ]
+            if marks and (
+                piece.written is None
+                or len(marks) != len(ev.pitches)
+                or any(
+                    m.fingerNumber not in range(1, 6) or m.alternate or m.substitution
+                    for m in marks
+                )
+            ):
+                piece.warnings.append(
+                    f"Check incomplete or ambiguous fingering near beat {float(ev.offset):g}"
+                )
+                marks = []
+            for k, pp in enumerate(ev.pitches):
                 piece.notes.append(
                     Note(
                         float(ev.offset + part.offset),
@@ -278,6 +307,7 @@ def from_xml(path, force_split=False):
                         ev.volume.velocity or (84 if i == 0 else 67),
                         "RL"[i] if piece.written is not None else "",
                         pp.nameWithOctave,
+                        written_finger=marks[k].fingerNumber if marks else None,
                     )
                 )
     return piece

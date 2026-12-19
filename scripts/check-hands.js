@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const { keyboard, coord, black } = require('./keyboard');
 const { buildCrystal } = require('./crystal');
+const { PHALANGES } = require('./crystal-pose');
 const { project } = require('./piano-camera');
 
 function inspect(data) {
@@ -14,6 +15,8 @@ function inspect(data) {
   const motion = {};
   const ranges = {};
   let clipped = 0;
+  const bones = { samples: 0, maxRelativeError: 0 };
+  const writtenFingering = { marked: 0, conflicts: 0 };
   const issues = [];
   let attacks = 0,
     missing = 0,
@@ -35,6 +38,13 @@ function inspect(data) {
   for (const n of data.events) {
     if (n.start < start || n.start >= start + data.frames / data.fps) continue;
     attacks++;
+    if (n.writtenFinger != null) {
+      writtenFingering.marked++;
+      if (n.finger !== n.writtenFinger) {
+        writtenFingering.conflicts++;
+        record(n.start, 'check written fingering ' + n.hand + ' ' + n.pitch);
+      }
+    }
     const arm = sample(n.start).find((a) => a.hand === n.hand);
     const finger = arm?.fingers[n.finger - 1];
     if (!finger || finger.pitch !== n.pitch || finger.down !== n.start) {
@@ -110,6 +120,19 @@ function inspect(data) {
       for (const f of arm.fingers) {
         if (f.path.some((p) => p.some((k) => !Number.isFinite(k))))
           throw new Error('Non-finite finger geometry at ' + t);
+        // Exclude the palm patch and thumb metacarpal. Check all moving
+        // and idle phalanges in 3D, before perspective and camera motion.
+        const lengths = PHALANGES[f.j];
+        for (const [k, length] of lengths.entries()) {
+          const joint = f.path.length - lengths.length - 1 + k;
+          const a = f.path[joint],
+            b = f.path[joint + 1];
+          const actual = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+          const deviation = Math.abs(actual / (arm.s * length) - 1);
+          bones.samples++;
+          bones.maxRelativeError = Math.max(bones.maxRelativeError, deviation);
+          if (deviation > 1e-9) record(t, 'check phalanx length ' + arm.hand + (f.j + 1));
+        }
         if (f.pitch === null) continue;
         contacts++;
         const [x, y] = f.path.at(-1);
@@ -151,6 +174,8 @@ function inspect(data) {
   return {
     attacks,
     missing,
+    bones,
+    writtenFingering,
     contactFramesByFinger: contacts,
     maxProjectedKeyErrorPx: +error.toFixed(4),
     thumbProximityFrames: crowded,

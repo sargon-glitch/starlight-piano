@@ -121,6 +121,18 @@ function sweep(a, b, field, width, height) {
 }
 function finger(f, ratio, s, z, scratch, width, height) {
   const path = f.path.map((p) => p.map((v) => v * ratio));
+  // Broad first web and thumb pad. Taper the skin to the joint,
+  // keeping the bones fixed underneath the asymmetric web.
+  if (!f.j) {
+    const pad = path[1],
+      root = path[2];
+    pad[1] += 0.085 * s;
+    pad[2] -= 0.19 * s;
+    pad[3] += 0.17 * s;
+    root[1] += 0.04 * s;
+    root[2] -= 0.137 * s;
+    root[3] += 0.07 * s;
+  }
   const left = max(0, floor(min(...path.map((p) => p[0])) - s)),
     right = min(width, ceil(max(...path.map((p) => p[0])) + s)),
     top = max(0, floor(min(...path.map((p) => p[1])) - s)),
@@ -174,6 +186,96 @@ function facetGlints(f, ratio, field, W, H) {
       const j = streak((u + 0.19 * v + 0.406) * 11) * streak((v - 0.21) * 1.2);
       field[y * W + x] += k * (9 + 54 * sat(1.1 * u + 0.64 * v + 0.33)) + 24 * j;
     }
+  }
+}
+
+// Fuse the thenar pad and the first web in the depth field before computing
+// refraction. Fair only the junction. The fingertip, the keyboard and the
+// projected highlights stay sharp. The two channels carry coverage and depth.
+function smoothWeb(arm, ratio, z, scratch, W, H) {
+  const s = arm.s * ratio,
+    [, , mcp] = arm.fingers[0].path;
+  const cx = (mcp[0] + arm.px - arm.dir * 1.49 * arm.s) * 0.5 * ratio,
+    cy = mcp[1] * ratio;
+  const rad = Math.max(2, Math.round(s * 0.159));
+  const l = max(0, floor(cx - s * 0.95) - 2 * rad),
+    r = min(W, ceil(cx + s * 0.95) + 2 * rad);
+  const t = max(0, floor(cy - s * 0.956) - 2 * rad),
+    b = min(H, ceil(cy + s * 0.956) + 2 * rad);
+  const w = r - l,
+    h = b - t;
+  if (w <= 0 || h <= 0) return;
+  if (w * h * 4 > scratch.length) scratch = new Float32Array(w * h * 4);
+  let source = 0,
+    dest = w * h * 2;
+  for (let y = t; y < b; y++) {
+    for (let x = l; x < r; x++) {
+      const k = 2 * ((y - t) * w + x - l),
+        z0 = z[y * W + x];
+      scratch[k] = z0 === EMPTY ? 0 : 1;
+      scratch[k + 1] = z0 === EMPTY ? 0 : z0;
+    }
+  }
+  // Tent kernel with running sums in each direction.
+  function pass(count, n, stride, step) {
+    for (let i = 0; i < count; i++) {
+      const offset = 2 * i * step;
+      const stride2 = 2 * stride;
+      let occupied = 0,
+        depth = 0;
+      for (let j = -rad; j < n; j++) {
+        if (j + rad < n) {
+          const k = source + offset + (j + rad) * stride2;
+          occupied += scratch[k];
+          depth += scratch[k + 1];
+        }
+        if (j > rad) {
+          const k = source + offset + (j - rad - 1) * stride2;
+          occupied -= scratch[k];
+          depth -= scratch[k + 1];
+        }
+        if (j >= 0) {
+          const k = dest + offset + j * stride2;
+          scratch[k] = occupied;
+          scratch[k + 1] = depth;
+        }
+      }
+    }
+    [source, dest] = [dest, source];
+  }
+  pass(h, w, 1, w);
+  pass(h, w, 1, w);
+  pass(w, h, w, 1);
+  pass(w, h, w, 1);
+  const area = (rad * 2 + 1) ** 4;
+  for (let y = t; y < b; y++) {
+    const dv = (y - cy) / (s * 0.956);
+    for (let x = l; x < r; x++) {
+      const du = (x - cx) / (s * 0.95);
+      const mix = sat(1.04 * (1 - du * du - dv * dv));
+      if (mix <= 0) continue;
+      const k = 2 * ((y - t) * w + x - l);
+      const a = scratch[k] / area;
+      const i = y * W + x;
+      if (a <= 0 || (z[i] === EMPTY && a < 0.5 - 0.111 * mix)) continue;
+      const height = scratch[k + 1] / scratch[k] - 0.64 * s * (1 - a) ** 2;
+      z[i] = z[i] === EMPTY ? height : z[i] + (height - z[i]) * mix;
+    }
+  }
+}
+
+// The depth map includes a few more rows below the visible glass.
+function glassSurface(arm, ratio, z, scratch, facet, W, H) {
+  const deep = z.length / W;
+  facet.fill(0);
+  z.fill(EMPTY);
+  palm(arm, ratio, z, W, deep);
+  for (const f of arm.fingers) {
+    finger(f, ratio, arm.s * ratio, z, scratch, W, deep);
+    // Merge the web once both thumb and index are in the depth field.
+    // Only the four long fingers have a separate knuckle reflection.
+    if (f.j === 1) smoothWeb(arm, ratio, z, scratch, W, deep);
+    if (f.j !== 0) facetGlints(f, ratio, facet, W, H);
   }
 }
 
@@ -277,11 +379,13 @@ function shade(arm, ratio, src, out, z, light, current, halo, W, H, facet) {
         streak((top + 0.61) * 12) * 0.41 +
         streak((spec - 0.927) * 17) * 0.34;
       const cu = (u - row.center) / row.w;
-      const coverage = sat((1.06 - abs(cu)) * 10);
+      const join = cu * dir < 0 ? streak((v - 0.74) * 0.78) : 0;
+      const coverage =
+        sat((1.06 - abs(cu)) * 10) * (1 - join) + join * sat((1.394 - abs(cu)) * 2.04);
       const palmArea = coverage * field;
       const digit = 1 - palmArea;
       const side = abs(cu);
-      const wrap = onset * coverage;
+      const wrap = onset * coverage * (1 - join * 0.53);
       const inner = (cu < 0 ? striation : lamp) + centerShift * cu;
       const d =
         side - inner - 0.017 * streak((qv - 0.75) * 1.5) + 0.026 * streak((qv - 1.78) * 1.46);
@@ -468,15 +572,11 @@ function buildCrystal(data, board, ratio) {
     after = new Uint8ClampedArray(src.length);
   const facet = new Float32Array(W * H);
   function drawArm(arm, pixels) {
-    facet.fill(0);
-    z.fill(EMPTY);
+    glassSurface(arm, ratio, z, scratch, facet, W, H);
     light.fill(0);
     current.fill(0);
     halo.fill(0);
-    palm(arm, ratio, z, W, deep);
     for (const f of arm.fingers) {
-      finger(f, ratio, arm.s * ratio, z, scratch, W, deep);
-      facetGlints(f, ratio, facet, W, H);
       if (data.current !== false) emit(arm, f, ratio, current, halo, W, H);
       const [x, y] = f.path[2];
       contact(light, W, H, f.x * ratio, f.y * ratio, arm.s * ratio * 1.5, f.energy * 1.22);
@@ -485,7 +585,7 @@ function buildCrystal(data, board, ratio) {
     shade(arm, ratio, src, pixels, z, light, current, halo, W, H, facet);
     soften(z, pixels, tmp, W, H, arm, ratio);
   }
-  function expose(now, early, late, pixels) {
+  function expose(now, early, late, pixels, resample) {
     let span = 0;
     for (const f of early.fingers) {
       for (const j of [1, 2, 4]) {
@@ -500,17 +600,16 @@ function buildCrystal(data, board, ratio) {
     if (gain < 0.03) return drawArm(now, pixels);
     const weight = 0.244 * gain * gain * (3 - 2 * gain);
     const extent = min(1, 3.61 / span);
+    // Shorten the exposure in time. Linear mixing of joint positions
+    // here would shorten even rigid finger bones between two poses.
+    if (extent < 1) {
+      early = resample(-extent);
+      late = resample(extent);
+    }
     for (const arm of [early, late]) {
-      for (const name of ['px', 'py', 'wristX', 'wristY', 'roll', 'drift', 'flex', 'yaw'])
-        arm[name] = now[name] + (arm[name] - now[name]) * extent;
       for (const f of arm.fingers) {
         const anchor = now.fingers[f.j];
         for (const prop of ['energy', 'age', 'velocity', 'touch', 'phase']) f[prop] = anchor[prop];
-        for (const [j, point] of f.path.entries()) {
-          const rest = anchor.path[j];
-          for (let k = 0; k < 4; k++) point[k] = rest[k] + extent * (point[k] - rest[k]);
-        }
-        [f.x, f.y] = f.path.at(-1);
       }
     }
     before.set(pixels);
@@ -574,7 +673,9 @@ function buildCrystal(data, board, ratio) {
     const dt = 0.14 / Math.max(48, data.fps || 60);
     const early = rig.sample(t - dt),
       late = rig.sample(t + dt);
-    arms.forEach((arm, i) => expose(arm, early[i], late[i], frame.data));
+    arms.forEach((arm, i) =>
+      expose(arm, early[i], late[i], frame.data, (offset) => rig.sample(t + dt * offset)[i]),
+    );
     ctx.save();
     ctx.resetTransform();
     ctx.putImageData(frame, 0, 0);
@@ -583,4 +684,4 @@ function buildCrystal(data, board, ratio) {
   }
   return { show, sample: rig.sample, camera: rig.camera };
 }
-module.exports = { buildCrystal, contour };
+module.exports = { buildCrystal, contour, glassSurface };
