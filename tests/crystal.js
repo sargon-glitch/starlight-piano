@@ -29,7 +29,7 @@ if (!oct) {
   // Lookahead should not alter the pose when seeking backwards.
   player.sample(4.9);
   assert.deepEqual(at, player.sample(0.13));
-  process.exit(0);
+  return;
 }
 assert.equal(oct.finger, 1);
 const right = (t) => player.sample(t).find((h) => h.hand === 'R');

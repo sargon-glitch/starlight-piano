@@ -1,6 +1,7 @@
 // The same mirrored hand in every shot. Screen x is along the keyboard, y is
 // toward the player and z is toward the camera. Geometry is in white-key units.
 'use strict';
+const { planArm } = require('./phrasing');
 const { black, coord } = require('./keyboard');
 const { upper } = require('./hands');
 const { abs, min, max, sin, PI } = Math;
@@ -9,6 +10,11 @@ const mix = (a, b, k) => a + (b - a) * k;
 function smooth(t) {
   t = sat(t);
   return t * t * (3 - 2 * t);
+}
+// Zero velocity and acceleration at both ends of a point-to-point reach.
+function reachCurve(t) {
+  t = sat(t);
+  return t * t * t * (10 + t * (-15 + 6 * t));
 }
 const model = Object.freeze({
   // First metacarpal, then index through little finger.
@@ -20,11 +26,16 @@ const model = Object.freeze({
     [1.54, 0.28],
   ],
   fan: [-2.72, -1.13, 0.018, 1.18, 2.32],
-  curl: [0.385, -0.56, -0.85, -0.63, -0.23],
-  arch: [0, 1.07, 1.18, 1.04, 0.86],
+  curl: [0.59, -0.4, -0.69, -0.42, -0.07],
+  arch: [0, 1.04, 1.14, 1.01, 0.82],
   thickness: [0.96, 0.925, 0.948, 0.894, 0.801],
 });
 const travel = (dt, d) => min(0.418, 0.151 + 0.035 * d, (0.8 + 0.16 * smooth((d - 2) / 4)) * dt);
+
+// C1 soft maximum for idle fingers coming into each other’s reach.
+function positive(x, width) {
+  return x > width ? x : x < -width ? 0 : (x + width) ** 2 / (4 * width);
+}
 
 function tracks(data, hand) {
   const path = data.wrists[hand];
@@ -48,7 +59,14 @@ function tracks(data, hand) {
       }
     }
     const last = list.at(-1);
-    if (last) last.off = min(last.off, e.start - min(0.092, 0.36 * (e.start - last.start)));
+    if (last) {
+      const distance = abs(coord(e.pitch) - coord(last.pitch));
+      const free = distance === 0 ? 0.093 : min(0.302, 0.138 + 0.035 * distance);
+      last.off = min(
+        last.off,
+        e.start - min(free, (distance === 0 ? 0.38 : 0.64) * (e.start - last.start)),
+      );
+    }
     list.push({ ...e, off, raised: black(e.pitch) });
   }
   return { hand, dir: hand === 'R' ? 1 : -1, curve: wristCurve(path, digits), digits };
@@ -136,16 +154,27 @@ function gesture(notes, t, j, board, dir) {
     b = notes[i];
   const pressed = a && t < a.off;
   const gap = a && b ? b.start - a.off : Infinity;
-  const decay = pressed ? 1 : a ? smooth(1 - (t - a.off) / min(0.217, gap * 0.56)) : 0;
-  const lead = pressed || !b ? 0 : smooth(1 - (b.start - t) / min(0.226, gap * 0.6));
-  const u = pressed ? 0 : sat(a && b ? (t - a.off) / max(0.000001, gap) : 0);
-  const glide = gap <= 0.62 && !pressed;
+  const after = a ? t - a.off : Infinity,
+    before = b ? b.start - t : Infinity;
+  const glide = gap <= 0.64 && !pressed;
   const repeat = glide && a.pitch === b.pitch;
+  const u = glide ? sat(after / max(0.000001, gap)) : 0;
   const arc = glide ? sin(PI * u) ** 2 : 0;
-  const height = glide ? min(1, gap / 0.24) * (repeat ? 0.37 : 0.89) * arc : 0;
-  const w = glide ? 1 - (repeat ? 0.075 : 0.32) * arc : decay + lead;
-  const blend = glide ? smooth(u) : lead ? 1 : 0;
-  const focus = pressed ? 1 : glide ? 1 - min(1, 0.31 + gap * 2) * arc : max(decay, lead);
+  const decay = pressed ? 1 : a ? reachCurve(1 - after / 0.268) : 0;
+  const lead = pressed || !b ? 0 : reachCurve(1 - before / 0.3);
+  const w = glide ? 1 - (repeat ? 0.029 : 0.17) * arc * min(1, gap / 0.375) : decay + lead;
+  const blend = glide ? mix(smooth(u), reachCurve(u), 0.57) : lead ? 1 : 0;
+  const height = glide ? min(1, gap / 0.274) * (repeat ? 0.26 : 0.72) * arc : sin(PI * w);
+  const focus = pressed
+    ? 1
+    : glide
+      ? 1 - min(1, 0.26 + gap * 2) * arc
+      : max(smooth(1 - after / 0.164), smooth(1 - before / 0.143));
+  const age = a ? t - a.start : Infinity;
+  const release = a ? smooth(1 - after / 0.125) : 0;
+  const touch = a ? smooth((age + 0.01) / 0.026) * release : 0;
+  const impulse = touch * Math.exp(-age / 0.172);
+  const pre = b ? smooth(1 - before / 0.245) * smooth(before / 0.112) * smooth(after / 0.098) : 0;
   function point(e) {
     if (!e) return [0, 0, 0, 0];
     const y = e.raised ? [114, 103, 97, 105, 114][j] : [183, 163, 154, 163, 175][j];
@@ -155,24 +184,30 @@ function gesture(notes, t, j, board, dir) {
     q = point(b);
   const raised = mix(p[2], q[2], blend);
   // Refracted colour follows the audible attack, never the reach for it.
-  const onset = a ? smooth((t - a.start + 0.022) / 0.049) : 0;
-  const fade = a ? smooth(1 - (t - a.off) / 0.126) : 0;
+
   return {
     j,
     dir,
     w,
-    height: glide ? height : sin(PI * w),
+    height,
+    pre,
+    age,
+    impulse,
+    touch,
+    velocity: p[3],
+    phase: a ? a.pitch * 0.713 + a.start * 7.31 : 0,
     x: mix(p[0], q[0], blend),
     y: mix(p[1], q[1], blend),
     raised,
     pitch: pressed ? a.pitch : null,
     down: pressed ? a.start : null,
     press: focus,
-    energy: onset * fade * (0.43 + 0.71 * p[3]),
+    energy: touch * (0.39 + 0.58 * p[3]) * (0.7 + 0.32 * Math.exp(-age / 0.105)),
   };
 }
 
-function bones(f, px, py, s, roll) {
+function bones(f, arm) {
+  const { px, py, s, roll, yaw, attack, flex } = arm;
   const { j, dir, w, press } = f;
   const x = (dir * (f.x - px)) / s,
     y = (f.y - py) / s;
@@ -182,7 +217,8 @@ function bones(f, px, py, s, roll) {
     u -= 0.34 * open;
     v -= 0.23 * open;
   }
-  const z = roll * u;
+  v += yaw * u * 0.84 + flex * 0.03;
+  const z = roll * u + flex * 0.057;
   const end = -1.13 - 0.66 * press + 0.24 * f.raised * w;
   let path;
   if (!j) {
@@ -190,18 +226,38 @@ function bones(f, px, py, s, roll) {
     path = [
       [u + 0.48, v + 0.59, -0.16 + z, 0.63],
       [u, v, -0.09 + z, 0.565 + 0.052 * open],
-      [mix(u, x, 0.48) - 0.09, mix(v, y, 0.51) - 0.052 - open * 0.126, -0.218 + z, 0.455],
-      [mix(u, x, 0.784), mix(v, y, 0.79) - 0.042 - open * 0.105, end * 0.47, 0.38],
+      [
+        mix(u, x, 0.48) - 0.09,
+        mix(v, y, 0.51) - 0.093 - open * 0.126 - (1 - w) * 0.04,
+        -0.218 + z,
+        0.455,
+      ],
+      [
+        mix(u, x, 0.784),
+        mix(v, y, 0.79) - 0.075 - open * 0.105 - (1 - w) * 0.057,
+        end * 0.47,
+        0.38,
+      ],
       [x, y, end, 0.32],
     ];
   } else {
     const spread = x - u;
     const stretch = sat((abs(spread) - 0.4) / 1.55);
-    const rise = model.arch[j] * (1 - 0.28 * press - 0.21 * stretch);
-    const crown = min(v - rise, y - 0.315);
+    const rise =
+      model.arch[j] *
+      (1 -
+        0.345 * press -
+        0.2 * stretch +
+        0.105 * f.pre +
+        0.086 * f.neighbor -
+        0.044 * f.impulse -
+        0.046 * attack);
+    const crown = v - rise - positive(v - rise - y + 0.285, 0.18);
+    const knuckle = 0.031 * arm.forward + 0.056 * f.neighbor + 0.038 * f.pre;
     const bend = (0.015 + 0.019 * j) * (1 - w);
-    const ax = u + spread * 0.425 - bend + 0.057 * dir * (1 - stretch) * (0.75 - w);
-    const bx = u + spread * 0.88 - bend * 0.5;
+    const ax =
+      u + spread * 0.425 - bend + knuckle * (j - 2.5) + 0.057 * dir * (1 - stretch) * (0.75 - w);
+    const bx = u + spread * 0.88 - bend * 0.5 + knuckle * (j - 2.5) * 0.58;
     const k = abs(spread);
     path = [
       [u * 0.93, v + 0.73, z - 0.16, 0.51],
@@ -221,32 +277,37 @@ function bones(f, px, py, s, roll) {
 
 function createRig(data, board) {
   const hands = ['L', 'R'].map((h) => tracks(data, h)).filter(Boolean);
-  const s = min(57.5, board.width * 1.15);
+  const s = min(56.8, board.width * 1.15);
+  function targets(h, t) {
+    const { dir } = h;
+    const pos = position(h, t);
+    const fingers = h.digits.map((notes, j) => gesture(notes, t, j, board, dir));
+    const reach = max(...fingers.map((f) => f.raised * f.w));
+    const grip = max(...fingers.map((f) => f.press));
+    const py = 135 - (s - 42) * 0.11 - 11 * reach - 6 * pos.lift;
+    // Move the palm with an extended digit instead of stretching a finger
+    // beyond its reach while a note is held during a change of position.
+    let px = board.x(pos.x - dir * 0.11, py);
+    let lower = 0,
+      upperBound = 0;
+    for (const f of fingers) {
+      const dx = (dir * (f.x - px)) / s;
+      const lo = [-3.65, -2.32, -1.62, -0.76, 0.4][f.j];
+      const hi = [-1.11, 0.24, 1.14, 2.27, 3.43][f.j];
+      lower = min(lower, (dx - lo) * f.w);
+      upperBound = max(upperBound, (dx - hi) * f.w);
+    }
+    px += dir * s * (lower + upperBound);
+    px = max(1.87 * s, min(1280 - 1.87 * s, px));
+    return { px, py, grip };
+  }
+  for (const h of hands) h.plan = planArm(h, data, s, targets);
   function sample(t) {
     const all = hands.map((h) => {
-      const { hand, dir } = h;
-      const pos = position(h, t);
+      const { hand, dir } = h,
+        position = h.plan(t);
       const fingers = h.digits.map((notes, j) => gesture(notes, t, j, board, dir));
-      const reach = max(...fingers.map((f) => f.raised * f.w));
-      const press = max(...fingers.map((f) => f.press));
-      const roll = fingers.reduce((a, f) => a + f.press * (f.j - 2), 0) * -0.021;
-      const py = 137 - (s - 42) * 0.12 - 9 * reach + 3.1 * press - 7 * pos.lift;
-      // Move the palm with an extended digit instead of stretching a finger
-      // beyond its reach while a note is held during a change of position.
-      let px = board.x(pos.x - dir * 0.11, py);
-      let lower = 0,
-        upperBound = 0;
-      for (const f of fingers) {
-        const dx = (dir * (f.x - px)) / s;
-        const lo = [-3.65, -2.32, -1.62, -0.76, 0.4][f.j];
-        const hi = [-1.11, 0.24, 1.14, 2.27, 3.43][f.j];
-        lower = min(lower, (dx - lo) * f.w);
-        upperBound = max(upperBound, (dx - hi) * f.w);
-      }
-      px += dir * s * (lower + upperBound);
-      px = max(1.87 * s, min(1280 - 1.87 * s, px));
-      const drift = -dir * 0.115 + (px - 640) * 0.0011 - 0.11 * pos.tilt;
-      return { hand, dir, px, py, drift, s, fingers, roll };
+      return { hand, dir, ...position, s, fingers };
     });
     // Opposed palms can move outwards while their tips stay on their keys.
     if (all.length === 2) {
@@ -257,19 +318,36 @@ function createRig(data, board) {
       r.px += repel;
     }
     for (const arm of all) {
-      const { dir, px, py, fingers, roll } = arm;
+      const { dir, px, py, fingers, roll, yaw, tilt } = arm;
       const flat = all.length === 2 ? (all[1].px - all[0].px) / s : 10;
       const close = smooth((6.86 - flat) / 2.89);
-      const cant = (px - 640) * 0.00074 + 0.12 * dir;
+      const cant = (px - 640) * 0.00066 + 0.105 * dir + 0.105 * tilt;
       for (const f of fingers) {
+        const left = fingers[f.j - 1],
+          right = fingers[f.j + 1];
+        f.neighbor = ((left?.press || 0) + (right?.press || 0)) * 0.43;
+        const lead = (right?.pre || 0) - (left?.pre || 0);
+        const tuck =
+          (arm.forward * 0.094 + arm.flex * 0.079 + arm.lift * 0.107) * (f.j ? 0.97 : -0.72);
         const restX =
           f.j === 0
-            ? model.fan[0] + close * 0.91
+            ? model.fan[0] + close * 0.91 + 0.09 * arm.lift + 0.101 * arm.flex
             : model.fan[f.j] + dir * cant * (f.j === 4 ? 0.57 : 1);
-        f.x = mix(px + dir * s * restX, f.x, f.w);
+        f.x = mix(px + dir * s * (restX - yaw * 0.58 + 0.075 * lead) + tilt * s * 0.103, f.x, f.w);
         f.y =
-          mix(py + s * (model.curl[f.j] + roll * f.j + (f.j ? 0 : 0.73 * close)), f.y, f.w) -
-          s * 0.285 * f.height;
+          mix(
+            py +
+              s *
+                (model.curl[f.j] +
+                  yaw * (f.j - 2) * 0.89 +
+                  (f.j ? 0 : 0.73 * close) -
+                  f.neighbor * 0.165 +
+                  tuck +
+                  0.058 * lead),
+            f.y,
+            f.w,
+          ) -
+          s * (0.265 * f.height + 0.086 * f.pre * (1 - f.press));
       }
       // Ease unoccupied fingers away from a neighbor as it approaches a
       // crossing. Never move the tip of a finger already touching a key.
@@ -277,7 +355,7 @@ function createRig(data, board) {
         for (const g of fingers) {
           if (g === f || g.w <= f.w) continue;
           const away = dir * Math.sign(f.j - g.j);
-          const bump = max(0, s * 0.68 * abs(f.j - g.j) - (f.x - g.x) * away);
+          const bump = positive(s * 0.68 * abs(f.j - g.j) - (f.x - g.x) * away, 0.33 * s);
           f.x += away * bump * smooth(g.w - f.w);
         }
       }
@@ -289,16 +367,31 @@ function createRig(data, board) {
         r = all[1].fingers[0];
       const giveL = 1 - l.w,
         giveR = 1 - r.w;
-      const sep = max(0, 0.91 * s - (r.x - l.x)) * smooth(1 - abs(l.y - r.y) / s);
-      const scale = min(0.84 * s, sep / max(0.25, giveL + giveR));
+      const d = 0.91 - (r.x - l.x) / s;
+      const sep = s * positive(d, 0.51) * smooth(1 - abs(l.y - r.y) / (1.24 * s));
+      const scale = 0.93 * s * Math.tanh(sep / (0.93 * s * max(0.4, giveL + giveR)));
       l.x -= scale * giveL;
       r.x += scale * giveR;
       l.y += scale * giveL * 0.48;
       r.y += scale * giveR * 0.48;
     }
-    for (const arm of all) for (const f of arm.fingers) bones(f, arm.px, arm.py, s, arm.roll);
+    for (const arm of all) for (const f of arm.fingers) bones(f, arm);
     return all;
   }
-  return { sample, model };
+  function lights(t, held) {
+    const ons = new Map();
+    for (const e of held) if (!e.finger) ons.set(e.pitch, e);
+    for (const h of hands)
+      for (const list of h.digits) {
+        const note = list[upper(list, t, 'start') - 1];
+        if (!note) continue;
+        const tail = t - Math.max(note.off, note.start + 1 / (data.fps || 60));
+        if (tail >= 0.092) continue;
+        const level = (0.35 + 0.65 * smooth((t - note.start) / 0.04)) * smooth(1 - tail / 0.092);
+        if (level > (ons.get(note.pitch)?.level || 0)) ons.set(note.pitch, { ...note, level });
+      }
+    return [...ons.values()];
+  }
+  return { sample, model, lights, camera: require('./piano-camera').cameraFor(hands, data) };
 }
 module.exports = { createRig };

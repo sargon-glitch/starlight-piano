@@ -1,6 +1,6 @@
 ---
 name: starlight-piano
-description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and score-driven articulated crystal piano hands with warm and violet reflections. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、保留原演奏视频里的手型、生成水晶手、自然手势、跨曲复用手型、原视频水晶手、音频转谱、钢琴扒谱、悬浮跟谱、录音对齐、星空流星钢琴，默认无舞者。
+description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and score-driven articulated crystal piano hands with warm and violet reflections. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、保留原演奏视频里的手型、生成水晶手、自然手势、手腕律动、指尖电流、琴键跟拍、跨曲复用手型、原视频水晶手、音频转谱、钢琴扒谱、悬浮跟谱、录音对齐、星空流星钢琴，默认无舞者。
 ---
 
 # 暮色钢琴
@@ -9,9 +9,11 @@ description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano rec
 
 ## 跨曲复用水晶手
 
-用户说“沿用之前的手型”“像 City 一样”“换首曲子”或只给了新谱、新音频时，默认用 `--hands crystal --view floating --fps 60`。固定掌形、各指比例、腕部轮廓、折射和橙紫配色。只按新曲的音符、手别、力度和节奏重新规划落键、手腕轨迹和拇指避让。曲谱和琴键共用一条时间轴。不要把别的曲子的手部画面铺到新曲子上，也不需要用户再找演奏视频。用户偏好静止读谱时用 `--view classic`，明确指定旧简化手型才用 `--hands simple`。
+用户说“沿用之前的手型”“像 City 一样”“换首曲子”或只给了新谱、新音频时，默认用 `--hands crystal --view floating --fps 60`。固定掌形、各指比例、腕部轮廓、折射和橙紫配色。按新曲的音符、手别、力度和节奏重新规划落键、腕部起落和拇指避让。曲谱和琴键共用一条时间轴。不要把别的曲子的手部画面铺到新曲子上，也不需要用户再找演奏视频。用户偏好静止读谱时用 `--view classic`，明确指定旧简化手型才用 `--hands simple`。
 
-先用包含换位或和弦的 6 到 10 秒检查手势。可用 `--start` 从曲中取样。对生成的水晶手运行 `node scripts/check-hands.js "/path/preview/timeline.json"`，检查漏配指法、落键偏差、拇指相碰和移动最快的位置。参见[水晶手与动作验收](references/crystal-hands.md)。按键前的准备动作、重奏时的回弹、持续音时指尖是否滑动都要看实际画面。
+保留随乐句起落的手腕和前臂。镜头只跟随琴键区，谱子和天际线沿用自身的运动。落键时，细电光从对应指尖向指节传递。用户要固定机位时加 `--steady-camera`，只保留键光和水晶反光时加 `--no-current`，两者可合用。两个选项仅用于生成的水晶手。
+
+先用包含换位或和弦的 6 到 10 秒检查手势。可用 `--start` 从曲中取样。对生成的水晶手运行 `node scripts/check-hands.js "/path/preview/timeline.json"`，检查漏配指法、落键偏差、触键出画、拇指相碰和移腕最快的位置。比较两版时对齐片段、帧率和键盘范围，先看原速，再看慢放。参见[水晶手与动作验收](references/crystal-hands.md)。按键前的准备动作、重奏时的回弹、持续音时指尖是否滑动都要看实际画面。
 
 ### 仅在明确要求保留同一次演奏的原画面时
 

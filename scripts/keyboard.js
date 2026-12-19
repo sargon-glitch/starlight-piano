@@ -265,19 +265,32 @@ function keyboard(data, ratio) {
     ctx.drawImage(base, 0, 0, 1280, 276);
     const down = new Map(events.map((e) => [e.pitch, e]));
     const whites = events.filter((e) => !black(e.pitch));
-    for (let e of whites) natural(ctx, e.pitch, e);
-    for (let p of blackSet) {
-      if (down.has(p) || whites.some((e) => abs(e.pitch - p) === 1))
-        sharp(ctx, p, down.get(p), false);
+    ctx.save();
+    for (let e of whites) {
+      ctx.globalAlpha = e.level ?? 1;
+      natural(ctx, e.pitch, e);
     }
+    ctx.globalAlpha = 1;
+    for (let p of blackSet) {
+      const e = down.get(p),
+        neighbor = whites.some((e) => abs(e.pitch - p) === 1);
+      if (neighbor && (!e || e.level < 1)) sharp(ctx, p, null, false);
+      if (e) {
+        ctx.globalAlpha = e.level ?? 1;
+        sharp(ctx, p, e, false);
+        ctx.globalAlpha = 1;
+      }
+    }
+    ctx.restore();
     ctx.drawImage(shade, 0, 0, 1280, 276);
     for (let e of events) {
       let q = coord(e.pitch),
         col = color[e.hand],
         y = black(e.pitch) ? 124 : 177;
-      glow(ctx, x(q, y), y, width * 0.89, 45, col[0] + 'a4');
       ctx.save();
-      ctx.globalAlpha = 0.5 + 0.48 * exp(-max(0, t - e.start) * 12);
+      ctx.globalAlpha = e.level ?? 1;
+      glow(ctx, x(q, y), y, width * 0.89, 45, col[0] + 'a4');
+      ctx.globalAlpha *= 0.5 + 0.48 * exp(-max(0, t - e.start) * 12);
       glow(ctx, x(q, 22), 19, width * 0.9, 19, col[1] + '9c');
       ctx.restore();
     }

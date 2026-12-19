@@ -1,11 +1,11 @@
 """Check poses with an original performance and a repeated black-key octave."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -14,18 +14,21 @@ from piece import Note, Piece, load
 
 
 class CrystalTests(unittest.TestCase):
-    def check(self, piece):
+    def check(self, piece, script="crystal.js"):
         data = plan(piece)
         data.update(hands="crystal", fps=60, frames=round(60 * piece.duration))
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / "timeline.json"
             manifest.write_text(json.dumps(data))
             subprocess.run(
-                ["node", str(ROOT / "tests/crystal.js"), str(manifest)], check=True
+                ["node", str(ROOT / "tests" / script), str(manifest)], check=True
             )
 
     def test_seeking_and_contact_on_musicxml(self):
         self.check(load(ROOT / "examples/dusk.musicxml"))
+
+    def test_wrist_motion_camera_and_light(self):
+        self.check(load(ROOT / "examples/dusk.musicxml"), "motion.js")
 
     def test_repeated_black_octaves(self):
         notes = [
@@ -40,14 +43,14 @@ class CrystalTests(unittest.TestCase):
 
         piece = load(ROOT / "examples/dusk.musicxml")
         rows = [
-            dict(
-                measure=1 + int(n.q // 4),
-                staff=1 if n.h == "R" else 2,
-                midi=n.p,
-                onset=piece.time(n.q) + 0.25,
-                offset=piece.time(n.q + n.d) + 0.25,
-                vel=75,
-            )
+            {
+                "measure": 1 + int(n.q // 4),
+                "staff": 1 if n.h == "R" else 2,
+                "midi": n.p,
+                "onset": piece.time(n.q) + 0.25,
+                "offset": piece.time(n.q + n.d) + 0.25,
+                "vel": 75,
+            }
             for n in piece.notes
         ]
         with tempfile.TemporaryDirectory() as tmp:

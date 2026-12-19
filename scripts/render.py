@@ -90,6 +90,16 @@ def main():
         help="synthesized hands (default crystal). Cannot be combined with --keyboard-crop",
     )
     p.add_argument(
+        "--steady-camera",
+        action="store_true",
+        help="lock the piano camera while retaining wrist and finger motion",
+    )
+    p.add_argument(
+        "--no-current",
+        action="store_true",
+        help="disable crystal finger filaments but keep contact lights",
+    )
+    p.add_argument(
         "--keyboard-crop",
         type=str,
         metavar="X:Y:W:H",
@@ -137,6 +147,8 @@ def main():
     footage = None
     if a.keyboard_crop and a.hands:
         p.error("--hands and --keyboard-crop select different hand sources")
+    if (a.steady_camera or a.no_current) and (a.keyboard_crop or a.hands == "simple"):
+        p.error("--steady-camera and --no-current are for crystal hands only")
     if a.keyboard_tilt and not a.keyboard_crop:
         p.error("--keyboard-tilt requires --keyboard-crop")
     if a.keyboard_crop:
@@ -269,6 +281,8 @@ def main():
         lead=piece.lead,
         view=a.view,
         hands="source" if footage else (a.hands or "crystal"),
+        steady=a.steady_camera,
+        current=not a.no_current,
         alignment=alignment,
         engine=piece.engine or "score",
         pedals=[[round(piece.time(q), 6), v] for q, v in piece.pedals],

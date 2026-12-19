@@ -3,6 +3,8 @@
 'use strict';
 const { createCanvas } = require('@napi-rs/canvas');
 const { coord, black, color, ramp, glow } = require('./keyboard');
+const { shoot, DEPTH } = require('./piano-camera');
+const { emit } = require('./filaments');
 const { createRig } = require('./crystal-pose');
 const { floor, ceil, min, max, abs, sqrt, round } = Math;
 const sat = (x) => min(1, max(0, x));
@@ -44,16 +46,28 @@ function palm(arm, ratio, z, width, height) {
     px = arm.px * ratio;
   let j = 0;
   for (let y = max(0, ceil(py + s * sections[0][0])); y < height; y++) {
-    const v = (y - py) / s;
+    const dy = (y - py) / s;
+    const v = dy < 0 ? dy : (dy * 2.51 * arm.s) / arm.wristY;
     while (j < sections.length - 2 && v > sections[j + 1][0]) j++;
     const t = sat((v - sections[j][0]) / (sections[j + 1][0] - sections[j][0]));
     const [, w, offset, depth, base] = interpolate(sections, j, t);
-    const center = px + dir * s * offset + max(v - 0.8, 0) * s * drift * 0.49;
+    const u0 = sat((v - 0.2) / 2.31),
+      hinge = u0 * u0 * (3 - 2 * u0);
+    const center =
+      px +
+      dir * s * offset +
+      arm.wristX * ratio * hinge +
+      (max(v - 2.17, 0) ** 2 / (0.58 + max(v - 2.17, 0))) * s * drift * 0.8;
     const half = w * s;
     const hi = min(width - 1, floor(center + half));
     for (let x = max(0, ceil(center - half)); x <= hi; x++) {
       const u = (dir * (x - center)) / half;
-      const h = base + depth * sqrt(max(0, 1 - u * u)) + roll * u * w - 0.036 * u;
+      const h =
+        base +
+        depth * sqrt(max(0, 1 - u * u)) +
+        roll * u * w * (1 - 0.75 * hinge) -
+        0.036 * u +
+        arm.flex * hinge * 0.17;
       z[x + y * width] = s * h;
     }
   }
@@ -143,14 +157,14 @@ function streak(x) {
   const u = max(0, 1 - x * x);
   return u * u * u;
 }
-function shade(arm, ratio, src, out, z, light, W, H) {
+function shade(arm, ratio, src, out, z, light, current, halo, W, H) {
   const cx = arm.px * ratio,
     cy = arm.py * ratio,
     s = arm.s * ratio;
   const warm = arm.hand === 'L',
     dir = arm.dir;
-  const left = max(0, floor(min(cx - 3.35 * s, ...arm.fingers.map((f) => f.x * ratio - s)))),
-    right = min(W, ceil(max(cx + 3.35 * s, ...arm.fingers.map((f) => f.x * ratio + s))));
+  const left = max(0, floor(min(cx - 4.5 * s, ...arm.fingers.map((f) => f.x * ratio - s)))),
+    right = min(W, ceil(max(cx + 4.5 * s, ...arm.fingers.map((f) => f.x * ratio + s))));
   const span = max(1, round(1.39 * ratio));
   for (let y = 0; y < H; y++) {
     const v = (y - cy) / s;
@@ -212,8 +226,12 @@ function shade(arm, ratio, src, out, z, light, W, H) {
         streak((strip - 0.57) * 16) * 0.21 +
         streak((top + 0.61) * 12) * 0.41 +
         streak((spec - 0.927) * 17) * 0.34;
-      const glint = streak((v - 2.15 - 0.24 * u * u + 0.19 * u) * 9) * streak((u + 0.14) * 0.81);
-      const inner = streak((strip - 0.05 * dir - 0.05 * ny) * 25) * streak((u - 0.35) * 0.61);
+      const wristU = u - arm.wristX / arm.s;
+      const glint =
+        streak(
+          (v - arm.wristY / arm.s + 0.24 - 0.24 * wristU * wristU + (0.23 + arm.yaw) * wristU) * 9,
+        ) * streak((wristU + 0.14) * 0.81);
+      const inner = streak((strip - 0.05 * dir - 0.05 * ny) * 29) * streak((u - 0.35) * 0.61);
       const gold =
         streak((strip + 0.26) * 18) * 0.12 +
         0.59 * glint +
@@ -221,14 +239,30 @@ function shade(arm, ratio, src, out, z, light, W, H) {
         streak((top - 0.39) * 19) * 0.15;
       const core = sat(light[i]),
         aura = 0.1 + 0.14 * edge;
-      const white = 51 * ice + 141 * line + 118 * edge * edge + (rim ? 44 : 0) + core * 5;
+      const glancing =
+        streak((strip + 0.478 + 0.06 * ny) * 23) * 0.24 +
+        streak((strip - 0.68 - 0.08 * ny) * 21) * 0.32;
+      const white =
+        56 * ice + 146 * line + 123 * edge * edge + (rim ? 48 : 0) + core * 5 + 134 * glancing;
       const red = warm ? 1 : 0.49,
         green = warm ? 0.5 : 0.28,
         indigo = warm ? 0.16 : 1;
-      const tint = core * 88 + aura * 87;
+      const tint = core * 79 + aura * 87;
       out[p] = r + 14 + white + 46 * blue + 114 * gold + tint * red;
       out[p + 1] = g + 22 + white + 91 * blue + 69 * gold + tint * green;
       out[p + 2] = b + 29 + white + 128 * blue + 36 * gold + tint * indigo;
+      const filament = current[i],
+        bloom = halo[i];
+      if (bloom > 0.001) {
+        const edge = sat(filament * 1.37),
+          diffuse = sat(bloom * 0.94) * (1 - edge);
+        const transmission = 1 - edge - diffuse;
+        out[p] = out[p] * transmission + diffuse * (warm ? 255 : 171) + edge * 255;
+        out[p + 1] =
+          out[p + 1] * transmission + diffuse * (warm ? 147 : 87) + edge * (warm ? 252 : 241);
+        out[p + 2] =
+          out[p + 2] * transmission + diffuse * (warm ? 40 : 255) + edge * (warm ? 213 : 255);
+      }
     }
   }
 }
@@ -266,11 +300,11 @@ function soften(z, px, tmp, W, H, arm, ratio) {
 
 function buildCrystal(data, board, ratio) {
   const W = round(1280 * ratio),
-    H = round(276 * ratio),
+    H = round(DEPTH * ratio),
     scale = 216 / 276;
   const surface = createCanvas(W, H),
     ctx = surface.getContext('2d');
-  const keys = createCanvas(W, H),
+  const keys = createCanvas(W, round(276 * ratio)),
     base = keys.getContext('2d');
   ctx.scale(ratio, ratio);
   base.scale(ratio, ratio);
@@ -282,6 +316,8 @@ function buildCrystal(data, board, ratio) {
     scratch = new Float32Array(W * deep),
     light = new Float32Array(W * H),
     src = new Uint8ClampedArray(W * H * 4);
+  const current = new Float32Array(W * H),
+    halo = new Float32Array(W * H);
   const tmp = new Uint8ClampedArray(src.length);
   const rail = ramp(
     ctx,
@@ -297,22 +333,79 @@ function buildCrystal(data, board, ratio) {
     '#040610',
     '#080b1b',
   );
+
+  // A centered exposure on the moving hand only. Three physical poses are
+  // sampled inside this frame. The backdrop, highlights and attack/envelope
+  // times all stay on the exact clock. No frame history or delayed key lights.
+  const before = new Uint8ClampedArray(src.length),
+    after = new Uint8ClampedArray(src.length);
+  function drawArm(arm, pixels) {
+    z.fill(EMPTY);
+    light.fill(0);
+    current.fill(0);
+    halo.fill(0);
+    palm(arm, ratio, z, W, deep);
+    for (const f of arm.fingers) {
+      finger(f, ratio, arm.s * ratio, z, scratch, W, deep);
+      if (data.current !== false) emit(arm, f, ratio, current, halo, W, H);
+      const [x, y] = f.path[2];
+      contact(light, W, H, f.x * ratio, f.y * ratio, arm.s * ratio * 1.5, f.energy * 1.22);
+      contact(light, W, H, x * ratio, y * ratio, arm.s * ratio * 1.33, f.energy * 0.48);
+    }
+    shade(arm, ratio, src, pixels, z, light, current, halo, W, H);
+    soften(z, pixels, tmp, W, H, arm, ratio);
+  }
+  function expose(now, early, late, pixels) {
+    let span = 0;
+    for (const f of early.fingers) {
+      for (const j of [1, 2, 4]) {
+        const a = f.path[j],
+          b = late.fingers[f.j].path[j];
+        span = max(span, Math.hypot(b[0] - a[0], b[1] - a[1]));
+      }
+    }
+    // Slow motions are already subpixel at this shutter speed. Cap the
+    // width of a fast sweep to preserve the single edge on the glass rim.
+    const gain = sat((span - 1.35) / 1.48);
+    if (gain < 0.03) return drawArm(now, pixels);
+    const weight = 0.244 * gain * gain * (3 - 2 * gain);
+    const extent = min(1, 3.61 / span);
+    for (const arm of [early, late]) {
+      for (const name of ['px', 'py', 'wristX', 'wristY', 'roll', 'drift', 'flex', 'yaw'])
+        arm[name] = now[name] + (arm[name] - now[name]) * extent;
+      for (const f of arm.fingers) {
+        const anchor = now.fingers[f.j];
+        for (const prop of ['energy', 'age', 'velocity', 'touch', 'phase']) f[prop] = anchor[prop];
+        for (const [j, point] of f.path.entries()) {
+          const rest = anchor.path[j];
+          for (let k = 0; k < 4; k++) point[k] = rest[k] + extent * (point[k] - rest[k]);
+        }
+        [f.x, f.y] = f.path.at(-1);
+      }
+    }
+    before.set(pixels);
+    after.set(pixels);
+    drawArm(now, pixels);
+    drawArm(early, before);
+    drawArm(late, after);
+    const margin = now.s * 4.7;
+    const x0 = max(0, floor(ratio * min(now.px - margin, ...now.fingers.map((f) => f.x - now.s))));
+    const x1 = min(W, ceil(ratio * max(now.px + margin, ...now.fingers.map((f) => f.x + now.s))));
+    for (let y = 0; y < H; y++)
+      for (let i = 4 * (y * W + x0); i < 4 * (y * W + x1); i++)
+        pixels[i] += weight * (before[i] + after[i] - 2 * pixels[i]);
+  }
   function show(c, t, held) {
     const arms = rig.sample(t);
     // The recording may keep ringing under the pedal after the hand
     // releases. Match the key travel to contact; retain unassigned tones.
-    held = held.filter(
-      (e) =>
-        !e.finger ||
-        t - e.start < 1 / data.fps ||
-        arms.some((a) => a.hand === e.hand && a.fingers[e.finger - 1].pitch === e.pitch),
-    );
+    held = rig.lights(t, held);
     board.draw(base, held, t);
     ctx.drawImage(keys, 0, 0, 1280, 216);
     ctx.fillStyle = '#11162d54';
     ctx.fillRect(0, 0, 1280, 216);
     ctx.fillStyle = rail;
-    ctx.fillRect(0, 216, 1280, 60);
+    ctx.fillRect(0, 216, 1280, DEPTH - 216);
     ctx.fillStyle = '#83849a5c';
     ctx.fillRect(0, 232, 1280, 1.3);
     for (const e of held) {
@@ -320,12 +413,15 @@ function buildCrystal(data, board, ratio) {
         pal = color[e.hand];
       if (black(e.pitch)) continue;
       const w = board.width * 1.1;
-      const dip = 2.45 + 1.45 * sat((t - e.start) * 30);
+      ctx.save();
+      ctx.globalAlpha = e.level ?? 1;
+      const dip = 4.1 * (e.level ?? 1);
       ctx.fillStyle = pal[2];
       ctx.fillRect(x - w * 0.47, 215, w * 0.94, 6 + dip);
       ctx.fillStyle = pal[0];
       ctx.fillRect(x - w * 0.47, 213 + dip, w * 0.94, 2.5);
       glow(ctx, x, 215, w, 17, pal[1] + '99');
+      ctx.restore();
     }
     for (const arm of arms) {
       const { px, py, s, hand } = arm;
@@ -342,25 +438,16 @@ function buildCrystal(data, board, ratio) {
     }
     const frame = ctx.getImageData(0, 0, W, H);
     src.set(frame.data);
-    for (const arm of arms) {
-      z.fill(EMPTY);
-      light.fill(0);
-      palm(arm, ratio, z, W, deep);
-      for (const f of arm.fingers) {
-        finger(f, ratio, arm.s * ratio, z, scratch, W, deep);
-        const [x, y] = f.path[2];
-        contact(light, W, H, f.x * ratio, f.y * ratio, arm.s * ratio * 1.5, f.energy * 1.22);
-        contact(light, W, H, x * ratio, y * ratio, arm.s * ratio * 1.33, f.energy * 0.48);
-      }
-      shade(arm, ratio, src, frame.data, z, light, W, H);
-      soften(z, frame.data, tmp, W, H, arm, ratio);
-    }
+    const dt = 0.14 / Math.max(48, data.fps || 60);
+    const early = rig.sample(t - dt),
+      late = rig.sample(t + dt);
+    arms.forEach((arm, i) => expose(arm, early[i], late[i], frame.data));
     ctx.save();
     ctx.resetTransform();
     ctx.putImageData(frame, 0, 0);
     ctx.restore();
-    c.drawImage(surface, 0, 0, 1280, 276);
+    shoot(c, surface, rig.camera(t));
   }
-  return { show, sample: rig.sample };
+  return { show, sample: rig.sample, camera: rig.camera };
 }
 module.exports = { buildCrystal };

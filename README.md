@@ -4,7 +4,9 @@
 
 ![暮色来信悬浮跟谱截帧](examples/floating.jpg)
 
-**1.3 默认生成水晶手。** 不需要手部视频。换曲时复用手型和材质，按每首曲子的音高、节奏和力度计算动作。可直接看《暮色来信》的 [60 帧悬浮跟谱版](examples/floating.mp4) 和 [旧版简化手型](examples/dusk.mp4)。[手势参数、逐音时间表和检查方法](references/crystal-hands.md)
+**1.4 水晶手** 会提前移腕，触键后顺势回弹。镜头随双手轻微横移和推拉。落键的一指亮起细电光，和弦中各指分别响应。换曲时复用手型和材质，按音高、节奏和力度重新计算动作，无需手部视频。
+
+可直接看《暮色来信》的 [60 帧悬浮跟谱版](examples/floating.mp4) 和 [旧版简化手型](examples/dusk.mp4)。[手势参数、逐音时间表和检查方法](references/crystal-hands.md)
 
 **原创示例文件**　·　[MusicXML](examples/dusk.musicxml)　·　[MIDI](examples/dusk.mid)　·　[输入文件](examples/dusk.json)
 
@@ -100,6 +102,8 @@ python scripts/read_sheet.py sheet.pdf --out out/omr --audiveris
 | 选项 | 默认行为 |
 |---|---|
 | `--hands crystal` 或 `simple` | 默认生成水晶手，保留旧简化手型选项。使用原视频裁切时省略该参数 |
+| `--steady-camera` | 固定琴键区镜头，保留腕部动作。仅适用于水晶手 |
+| `--no-current` | 关闭指尖电流，保留键光和手指反光。仅适用于水晶手 |
 | `--start 12.5 --seconds 10` | 从第 12.5 秒预览 10 秒，保留前后乐谱。时间轴和 MIDI、MusicXML 使用原曲时间与范围 |
 | `--note-times file.json` | 以双谱表 MusicXML、逐音时间表和对应的 `--recording` 驱动手指，替代自动对齐 |
 | `--view classic` 或 `floating` | 命令行默认分行显示，Skill 默认选用连续滚动的悬浮版，分色光轨连接同一只手的音 |
@@ -109,7 +113,7 @@ python scripts/read_sheet.py sheet.pdf --out out/omr --audiveris
 | `--include-pedal` | 将预测的踏板写入 MIDI，默认仅提供候选 JSON，保留原 MIDI 的 CC64 |
 | `--fifths` | 为重新排版的谱子指定调号，降号用负数 |
 | `--size 720` 或 `1080` | 1280 × 720，也可选 1920 × 1080 |
-| `--fps` | 每秒 30 帧，另支持 24、25、50、60 |
+| `--fps` | 命令行默认每秒 30 帧，另支持 24、25、50、60。Skill 生成水晶手时选用 60 帧 |
 | `--meteors normal` | 偶尔出现，也可选 `sparse` 或 `off` |
 | `--bpm` | 采用谱内速度或估算录音速度，传入数值会覆盖变速 |
 | `--grid 4` | 一个四分音符分成 4 份用于谱面简化。三连音可改为 3 或 6 |
