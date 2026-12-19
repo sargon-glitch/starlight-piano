@@ -4,9 +4,9 @@
 
 ![暮色来信悬浮跟谱截帧](examples/floating.jpg)
 
-**1.4 水晶手** 会提前移腕，触键后顺势回弹。镜头随双手轻微横移和推拉。落键的一指亮起细电光，和弦中各指分别响应。换曲时复用手型和材质，按音高、节奏和力度重新计算动作，无需手部视频。
+**1.5 水晶手** 从小指根部向手腕平滑收窄，掌侧透出琴键，腕部有一道随手转动的暖色反光。手腕在换位前抬起，落键后回弹。弹八度时拇指和小指伸展，中间三指保留弧度。琴键区随双手移动和推拉，和弦中每根落键的手指各自亮起细电光。换曲时沿用手型和材质，按音高、节奏和力度重算动作，无需手部视频。
 
-可直接看《暮色来信》的 [60 帧悬浮跟谱版](examples/floating.mp4) 和 [旧版简化手型](examples/dusk.mp4)。[手势参数、逐音时间表和检查方法](references/crystal-hands.md)
+可用 `--strip` 快速检查移腕前后或指定时间的三帧手势。也可直接看《暮色来信》的 [60 帧悬浮跟谱版](examples/floating.mp4) 和 [旧版简化手型](examples/dusk.mp4)。[手势参数、逐音时间表和检查方法](references/crystal-hands.md)
 
 **原创示例文件**　·　[MusicXML](examples/dusk.musicxml)　·　[MIDI](examples/dusk.mid)　·　[输入文件](examples/dusk.json)
 
@@ -41,7 +41,7 @@ python scripts/render.py examples/dusk.json --out out/demo
 ```bash
 # 用内置原创示例直接生成悬浮跟谱版
 python scripts/render.py examples/dusk.musicxml --hands crystal --view floating --fps 60 --out out/floating
-node scripts/check-hands.js out/floating/timeline.json
+node scripts/check-hands.js out/floating/timeline.json --strip out/floating/hands.png
 
 # 有谱也有对应录音，双手按录音中的演奏速度跟随
 python scripts/render.py piece.musicxml --recording take.wav --align --view floating --out out/take

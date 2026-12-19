@@ -22,6 +22,11 @@ function inspect(data) {
     crowded = 0,
     peak = 0,
     peakTime = 0;
+  // Follow two fixed points on the keyboard. They reveal a change in
+  // apparent speed during a zoom even when the camera centre is still.
+  const trackers = [240, 1040].map((x) => ({ x, previous: null, velocity: null }));
+  let maxSpeedChange = 0,
+    peakCameraTime = null;
   let last;
   const start = data.start || 0;
   const record = (time, issue) => {
@@ -41,6 +46,24 @@ function inspect(data) {
     const t = start + i / data.fps,
       arms = sample(t);
     const view = camera(t);
+    for (const marker of trackers) {
+      const point = project(view, marker.x, 92);
+      if (marker.previous) {
+        const velocity = point.map((a, j) => a - marker.previous[j]);
+        if (marker.velocity) {
+          const change = Math.hypot(
+            velocity[0] - marker.velocity[0],
+            velocity[1] - marker.velocity[1],
+          );
+          if (change > maxSpeedChange) {
+            maxSpeedChange = change;
+            peakCameraTime = +(t - 1 / data.fps).toFixed(3);
+          }
+        }
+        marker.velocity = velocity;
+      }
+      marker.previous = point;
+    }
     let clip = false;
     for (const [index, arm] of arms.entries()) {
       const range = (ranges[arm.hand] ??= {
@@ -136,11 +159,70 @@ function inspect(data) {
     clippedContactFrames: clipped,
     fps: data.fps,
     motion,
+    camera: { peakAccelerationPxPerFrame2: +maxSpeedChange.toFixed(3), peakTime: peakCameraTime },
     issues,
   };
 }
+
+// A short sequence for checking the wrist before, at and after a shift.
+// Use the same absolute frame times and key lights as the complete video.
+function strip(data, requested, filename) {
+  const { createCanvas } = require('@napi-rs/canvas');
+  const { fps, frames } = data,
+    start = data.start || 0;
+  const center = Math.min(frames - 1, Math.round((requested - start) * fps));
+  if (!Number.isFinite(requested) || requested < start || requested >= start + frames / fps)
+    throw new Error(
+      'Choose a time within the rendered interval, in seconds from the original recording.',
+    );
+  if (!/\.png$/i.test(filename)) throw new Error('The inspection strip requires a .png filename.');
+  const stride = Math.min(Math.round(0.135 * fps), Math.floor((frames - 1) / 2));
+  // Keep the requested sample in the strip even at the edge of an excerpt.
+  const mid = center === 0 ? stride : center === frames - 1 ? center - stride : center;
+  const indices = stride
+    ? [Math.max(0, mid - stride), mid, Math.min(frames - 1, mid + stride)]
+    : Array.from({ length: frames }, (_, i) => i);
+  const player = buildCrystal(data, keyboard(data, 1), 1);
+  const height = 322,
+    picture = createCanvas(1280, height * indices.length);
+  const ctx = picture.getContext('2d');
+  const times = [];
+  indices.forEach((index, row) => {
+    const t = start + index / fps;
+    times.push(+t.toFixed(4));
+    const held = data.events.filter((e) => e.start <= t && (e.end > t || t - e.start < 1 / fps));
+    ctx.save();
+    ctx.translate(0, height * row);
+    ctx.fillStyle = '#0b1125';
+    ctx.fillRect(0, 0, 1280, 46);
+    ctx.fillStyle = index === center ? '#ffce88' : '#b8d8ff';
+    ctx.fillRect(0, 0, 5, 46);
+    ctx.font = 'bold 21px sans-serif';
+    ctx.fillText(t.toFixed(3) + ' s', 26, 31);
+    ctx.textAlign = 'right';
+    ctx.font = '17px sans-serif';
+    ctx.fillText('FRAME   ' + (index + 1) + '   /   ' + fps + ' fps', 1254, 30);
+    ctx.translate(0, 46);
+    player.show(ctx, t, held);
+    ctx.restore();
+  });
+  fs.writeFileSync(filename, picture.toBuffer('image/png'), { flag: 'wx' });
+  return times;
+}
+
 if (require.main === module) {
-  const result = inspect(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')));
+  const [file, ...args] = process.argv.slice(2);
+  if (!file || (args.length && (args[0] !== '--strip' || ![2, 3].includes(args.length)))) {
+    throw new Error(
+      'Usage: node scripts/check-hands.js timeline.json [--strip motion.png [seconds]]',
+    );
+  }
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const result = inspect(data);
+  if (args.length) {
+    const t = args.length === 3 ? Number(args[2]) : result.peakTime || data.start || 0;
+    result.stripTimes = strip(data, t, args[1]);
+  }
   console.log(JSON.stringify(result, null, 2));
 }
 module.exports = { inspect };

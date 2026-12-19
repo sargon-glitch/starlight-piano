@@ -2,8 +2,31 @@
 const assert = require('node:assert/strict');
 const { createCanvas } = require('@napi-rs/canvas');
 const { keyboard, coord } = require('../scripts/keyboard');
-const { buildCrystal } = require('../scripts/crystal');
+const { buildCrystal, contour } = require('../scripts/crystal');
 const { inspect } = require('../scripts/check-hands');
+// Check the unprojected neutral surface, independently of framing, fingers
+// and light. The little-finger edge should taper without a second bulge.
+const arm = { s: 1, dir: 1, wristX: 0, wristY: 2.51, drift: 0 };
+let widest = 0,
+  thickest = 0,
+  outer = Infinity;
+for (let i = 0; i <= 251; i++) {
+  const y = i / 100;
+  const m = contour(arm, y);
+  const other = contour({ ...arm, dir: -1 }, y);
+  assert.equal(m.w, other.w);
+  assert(Math.abs(m.center + other.center) < 1e-8);
+  widest = Math.max(widest, m.w * 2);
+  thickest = Math.max(thickest, m.depth);
+  if (y >= 0.65 && y < 2.4) {
+    assert(m.center + m.w <= outer + 1e-6, 'little finger edge bulges toward wrist');
+    outer = m.center + m.w;
+  }
+}
+assert(widest > 3.12 && widest < 3.26, 'palm width outside the calibrated silhouette');
+assert(thickest > 0.53 && thickest < 0.59, 'palm arch outside the calibrated profile');
+const taper = (2 * contour(arm, 2.51).w) / widest;
+assert(taper > 0.58 && taper < 0.64, 'wrist ratio');
 const piece = require(process.argv[2]);
 const report = inspect(piece);
 assert.equal(report.missing, 0);

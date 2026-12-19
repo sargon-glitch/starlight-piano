@@ -42,7 +42,8 @@ function keyboard(data, ratio) {
   c.scale(ratio, ratio);
   const mid = data.first + 0.5 * (data.count - 1),
     width = 1280 / (data.count - 0.85);
-  const sx = (y) => 0.964 + y * 0.00051;
+  const glass = data.hands !== 'simple';
+  const sx = glass ? (y) => 0.979 + y * 0.000268 : (y) => 0.964 + y * 0.00051;
   const x = (a, y) => 640 + (a - mid) * width * sx(y);
   const visible = Array.from({ length: 88 }, (_, i) => i + 21).filter(
     (n) => abs(coord(n) - mid) < data.count / 2 + 1,
@@ -59,13 +60,13 @@ function keyboard(data, ratio) {
       b = x(r, 294);
     const shape = new Path2D(
       'M' +
-        (left + 0.92) +
+        (left + (glass ? 0.54 : 0.92)) +
         ' 19 L' +
-        (right - 0.92) +
+        (right - (glass ? 0.54 : 0.92)) +
         ' 19 L' +
-        (b - 1.15) +
+        (b - (glass ? 0.68 : 1.15)) +
         ' 294 L' +
-        (a + 1.15) +
+        (a + (glass ? 0.68 : 1.15)) +
         ' 294Z',
     );
     const col = hit ? color[hit.hand] : null;
@@ -80,12 +81,9 @@ function keyboard(data, ratio) {
             20,
             left,
             291,
-            '#51506a',
-            '#949bb5',
-            '#b8bfd3',
-            '#e7eaf6',
-            '#dadbe8',
-            '#babfd3',
+            ...(glass
+              ? ['#4e5370', '#a5abc8', '#bbc2d5', '#c8c8d5', '#d4d1d9', '#dedbe3']
+              : ['#51506a', '#949bb5', '#b8bfd3', '#e7eaf6', '#dadbe8', '#babfd3']),
           ),
     );
     c.save();
@@ -101,12 +99,9 @@ function keyboard(data, ratio) {
         18,
         left + w,
         18 - (w * dx) / 272,
-        '#161a3c60',
-        '#ffffff10',
-        '#ffedd808',
-        '#141f3b0c',
-        '#ffffff28',
-        '#1c204144',
+        ...(glass
+          ? ['#100c2732', '#ffffff06', '#ffe9cb06', '#2e263504', '#dff1fc06', '#1713231c']
+          : ['#161a3c60', '#ffffff10', '#ffedd808', '#141f3b0c', '#ffffff28', '#1c204144']),
       ),
     );
     if (hit) {
@@ -115,19 +110,31 @@ function keyboard(data, ratio) {
       fill(c, 'M' + left + ' 19 L' + a + ' 293', null, col[0], 2);
     }
     c.restore();
-    fill(c, 'M' + (left + 1.8) + ' 19 L' + (a + 1.9) + ' 293', null, '#ffffff86', 1.16);
-    fill(c, 'M' + (right - 1.52) + ' 19 L' + (b - 1.81) + ' 293', null, '#090e26a0', 1.22);
+    fill(
+      c,
+      'M' + (left + 1.8) + ' 19 L' + (a + 1.9) + ' 293',
+      null,
+      glass ? '#ffffff26' : '#ffffff86',
+      1.16,
+    );
+    fill(
+      c,
+      'M' + (right - 1.52) + ' 19 L' + (b - 1.81) + ' 293',
+      null,
+      glass ? '#090e2659' : '#090e26a0',
+      1.22,
+    );
   }
   function sharp(c, p, hit, shadow = true) {
     const u = coord(p),
       x0 = x(u, 17),
-      yb = hit ? 159 : 154,
+      yb = (hit ? 159 : 154) + (glass ? 12 : 0),
       x1 = x(u, yb),
       w = width;
-    const l = x0 - 0.298 * w,
-      r = x0 + 0.298 * w,
-      a = x1 - 0.319 * w,
-      b = x1 + 0.319 * w;
+    const l = x0 - (glass ? 0.266 : 0.298) * w,
+      r = x0 + (glass ? 0.266 : 0.298) * w,
+      a = x1 - (glass ? 0.283 : 0.319) * w,
+      b = x1 + (glass ? 0.283 : 0.319) * w;
     const body =
       'M' +
       l +
@@ -206,12 +213,9 @@ function keyboard(data, ratio) {
             15,
             r,
             15 - ((r - l) * (x1 - x0)) / 132,
-            '#4a526d',
-            '#1e2334',
-            '#101628',
-            '#111729',
-            '#1a1e30',
-            '#49495c',
+            ...(glass
+              ? ['#515570', '#303449', '#151829', '#212639', '#2c3146', '#4e5467']
+              : ['#4a526d', '#1e2334', '#101628', '#111729', '#1a1e30', '#49495c']),
           ),
     );
     fill(
@@ -261,6 +265,12 @@ function keyboard(data, ratio) {
     '#171b3860',
   );
   z.fillRect(0, 0, 1280, 276);
+  if (glass) {
+    z.fillStyle = ramp(z, 0, 0, 0, 23, '#0b0b12', '#0c0b15', '#090912', '#22202c', '#080811');
+    z.fillRect(0, 0, 1280, 23);
+    z.fillStyle = ramp(z, 0, 23, 0, 35, '#150913', '#32040996', '#42040400');
+    z.fillRect(0, 23, 1280, 12);
+  }
   function draw(ctx, events, t) {
     ctx.drawImage(base, 0, 0, 1280, 276);
     const down = new Map(events.map((e) => [e.pitch, e]));

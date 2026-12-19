@@ -134,13 +134,13 @@ function planArm(h, data, unit, targetAt) {
     const lean = clamp((center - 640) * 0.00071 + h.dir * 0.13, -0.5, 0.5);
     const wristX =
       unit * (lean + 0.39 * curl - 0.23 * travel - 0.26 * h.dir * focus + 0.065 * h.dir * rise);
-    const wristY = unit * (2.33 - 0.23 * rise - 0.134 * speed + 0.054 * weight);
+    const wristY = unit * (2.435 - 0.23 * rise - 0.134 * speed + 0.054 * weight);
     return {
       px: center + unit * (0.044 * h.dir * focus + 0.025 * travel),
       py: read(y) + unit * (-0.088 * rise + 0.039 * weight - 0.058 * speed),
       wristX,
       wristY,
-      drift: lean - 0.055 * travel,
+      drift: lean * 1.119 - 0.055 * travel,
       roll: -0.093 * focus - 0.049 * h.dir * travel + 0.019 * rise,
       yaw: -0.094 * focus - 0.066 * h.dir * travel,
       flex: rise,

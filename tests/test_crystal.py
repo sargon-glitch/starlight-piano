@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from PIL import Image
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from fingering import plan
@@ -37,6 +39,34 @@ class CrystalTests(unittest.TestCase):
             for h, p in (("R", 63), ("R", 75), ("L", 42), ("L", 54))
         ]
         self.check(Piece(notes=notes).finalize())
+
+    def test_strip_uses_absolute_time(self):
+        data = plan(load(ROOT / "examples/dusk.musicxml"))
+        data.update(start=4.0, fps=60, frames=120, duration=2, hands="crystal")
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "timeline.json"
+            manifest.write_text(json.dumps(data))
+            png = Path(tmp) / "hands.png"
+            cmd = [
+                "node",
+                str(ROOT / "scripts/check-hands.js"),
+                str(manifest),
+                "--strip",
+                str(png),
+                "5.0",
+            ]
+            report = json.loads(subprocess.check_output(cmd))
+            self.assertEqual(report["stripTimes"], [4.8667, 5, 5.1333])
+            with Image.open(png) as sheet:
+                self.assertEqual(sheet.size, (1280, 966))
+                self.assertNotEqual(
+                    sheet.crop((0, 46, 1280, 322)).tobytes(),
+                    sheet.crop((0, 368, 1280, 644)).tobytes(),
+                )
+
+            cmd[-2:] = [str(Path(tmp) / "last.png"), "5.999"]
+            last = json.loads(subprocess.check_output(cmd))
+            self.assertEqual(last["stripTimes"][-1], 5.9833)
 
     def test_map_and_excerpt(self):
         from note_map import bind_notes
