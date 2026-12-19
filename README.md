@@ -4,7 +4,7 @@
 
 ![暮色来信悬浮跟谱截帧](examples/floating.jpg)
 
-**1.1 新增悬浮跟谱、录音对齐与可选钢琴转录模型。** 同一首《暮色来信》可以分别看 [连续悬浮版](examples/floating.mp4) 和 [固定分行版](examples/dusk.mp4)。两种模式共用琴键和双手的时间轴。
+**1.2 支持保留原视频的双手和琴键。** 同一首《暮色来信》可以分别看 [连续悬浮版](examples/floating.mp4) 和 [固定分行版](examples/dusk.mp4)。两种模式共用琴键和双手的时间轴。
 
 **原创示例文件**　·　[MusicXML](examples/dusk.musicxml)　·　[MIDI](examples/dusk.mid)　·　[输入文件](examples/dusk.json)
 
@@ -49,6 +49,22 @@ python scripts/render.py solo.wav --engine piano --view floating --out out/solo
 ```
 
 [模型下载、复核与对齐说明](references/piano-model.md)　·　[同曲测试记录](references/checks.md)
+
+## 在悬浮跟谱下保留一段已有的演奏画面
+
+原视频中已有满意的手型、光影和琴键时，可把演奏区域和原音一起保留。上方继续生成琴谱和夜景。下方素材按视频帧时间取样。片中演奏必须和录音对应。仅有琴谱或音频时，仍由程序根据音符生成双手。
+
+```bash
+# 已有和乐谱对应的演奏视频
+python scripts/render.py piece.musicxml --recording take.mp4 --align --view floating --keyboard-crop 0:250:1024:302 --keyboard-tilt 14 --out out/keep
+
+# 只有演奏视频时，直接识别该视频音轨，同时保留其中的双手
+python scripts/render.py take.mp4 --view floating --keyboard-crop 0:250:1024:302 --keyboard-tilt 14 --out out/transcribe
+```
+
+- `--keyboard-crop X:Y:W:H` 指定校正后的左上角横坐标、纵坐标、宽度与高度，单位为源视频像素。使用偶数。示例参数适用于特定 1024 × 576 参考画面，其他素材需重新量取。下方区域占画面高度的 276/720，宽高会适配这一窗口。先检查手指和键宽比例。
+- `--keyboard-tilt 14` 从左侧向下取样 14 像素，右侧向上 14 像素，适合右高左低 28 像素的键盘。水平画面省略该参数。仅适合机位稳定的视频。
+- 使用原片时检查开头、中间和尾奏。时间轴的 `keyboardSource` 会记录裁切位置及源尺寸，不写原片路径或虚构指法。渲染时仅从提供音频的这一个视频中取键盘画面。安装包未附带任何用户的演奏视频。
 
 ## 可用输入
 

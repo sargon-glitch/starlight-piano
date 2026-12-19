@@ -73,6 +73,18 @@ def main():
         choices=range(-7, 8),
         help="key signature for newly engraved scores, negative for flats",
     )
+    p.add_argument(
+        "--keyboard-crop",
+        type=str,
+        metavar="X:Y:W:H",
+        help="use the keyboard and hands from the corresponding input video or --recording",
+    )
+    p.add_argument(
+        "--keyboard-tilt",
+        type=float,
+        default=0.0,
+        help="rectify a slanted keyboard before cropping, in source pixels per side",
+    )
     p.add_argument("--sf2", type=Path, help="custom GM instrument bank")
     p.add_argument("--fps", type=int, choices=(24, 25, 30, 50, 60), default=30)
     p.add_argument("--size", choices=("720", "1080"), default="720")
@@ -102,6 +114,18 @@ def main():
         p.error("--align needs --recording and a matching score or MIDI")
     if a.engine == "basic" and a.piano_model:
         p.error("Use --engine piano with --piano-model")
+    footage = None
+    if a.keyboard_tilt and not a.keyboard_crop:
+        p.error("--keyboard-tilt requires --keyboard-crop")
+    if a.keyboard_crop:
+        from footage import inspect_video
+
+        try:
+            footage = inspect_video(
+                (a.recording or source).resolve(), a.keyboard_crop, a.keyboard_tilt
+            )
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            p.error(str(error))
     out = a.out.resolve()
     if source.parent == out or out.is_file():
         p.error("use a separate output directory")
@@ -180,7 +204,9 @@ def main():
                 )
     elif a.include_pedal:
         p.error("--include-pedal requires piano transcription of audio or --align")
-    data = plan(piece)
+    data = plan(piece, infer_fingers=not footage)
+    if footage:
+        data["keyboardSource"] = footage
     write_midi(piece, out / "performance.mid")
     xml = out / "score.musicxml"
     write_score(piece, xml, a.grid)
@@ -234,6 +260,11 @@ def main():
     player = ["node", str(HERE / "stage.js"), str(manifest), str(W)]
     movie = out / "piano.mp4"
     temp = out / "rendering.mp4"
+    video_map = ["-map", "0:v:0"]
+    if footage:
+        from footage import filter_args
+
+        video_map = filter_args(footage, W, H, a.fps, length)
     args = [
         "ffmpeg",
         "-v",
@@ -245,15 +276,14 @@ def main():
         "-pix_fmt",
         "rgba",
         "-s",
-        f"{W}x{H}",
+        f"{W}x{444 * W // 1280 if footage else H}",
         "-r",
         str(a.fps),
         "-i",
         "pipe:0",
         "-i",
         str(audio),
-        "-map",
-        "0:v:0",
+        *video_map,
         "-map",
         "1:a:0",
         "-c:v",

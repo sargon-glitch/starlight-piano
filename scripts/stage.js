@@ -11,12 +11,13 @@ async function main() {
   const data = JSON.parse(fs.readFileSync(manifest, 'utf8'));
   const W = Number(width),
     ratio = W / 1280;
-  const scene = createCanvas(W, Math.round(720 * ratio)),
+  const recorded = !!data.keyboardSource;
+  const scene = createCanvas(W, Math.round((recorded ? 444 : 720) * ratio)),
     c = scene.getContext('2d');
   c.scale(ratio, ratio);
   c.imageSmoothingQuality = 'high';
-  const board = keyboard(data, ratio),
-    player = buildHands(data, board, ratio);
+  const board = recorded ? null : keyboard(data, ratio),
+    player = recorded ? null : buildHands(data, board, ratio);
   const score = createCanvas(W, 230 * ratio),
     paper = score.getContext('2d');
   paper.scale(ratio, ratio);
@@ -72,6 +73,7 @@ async function main() {
     c.translate(0, 230);
     drawSky(c, t, data.meteors, flash);
     c.restore();
+    if (recorded) return;
     c.save();
     c.translate(0, 444);
     board.draw(c, held, t);

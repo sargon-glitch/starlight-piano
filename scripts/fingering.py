@@ -85,7 +85,7 @@ def solve_hand(performance, hand, warnings):
     return wrist[::-1]
 
 
-def plan(piece):
+def plan(piece, *, infer_fingers=True):
     events = [
         dict(
             pitch=n.p,
@@ -97,6 +97,8 @@ def plan(piece):
         for n in piece.notes
     ]
     events.sort(key=lambda e: (e["start"], e["pitch"]))
+    if not infer_fingers:
+        return {"events": events}
     wrists = {h: solve_hand(events, h, piece.warnings) for h in "LR"}
     lo, hi = min(xkey(n.p) for n in piece.notes), max(xkey(n.p) for n in piece.notes)
     count = min(52, max(23, int(hi - lo + 6)))
