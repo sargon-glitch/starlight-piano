@@ -1,0 +1,394 @@
+"""Performance data are in quarter notes, independent of video frame rate."""
+
+import json
+import math
+import zipfile
+from bisect import bisect_right
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from fractions import Fraction
+from statistics import median
+
+import mido
+
+
+@dataclass
+class Note:
+    q: float
+    d: float
+    p: int
+    v: int = 75
+    h: str = ""
+    spelling: str = ""
+
+
+@dataclass
+class Piece:
+    notes: list = field(default_factory=list)
+    tempo: list = field(default_factory=lambda: [(0.0, 120.0)])
+    meter: str = "4/4"
+    fifths: int = 0
+    length: float = 0.0
+    pedals: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    title: str = ""
+    written: object = None
+    original_seconds: float = 0.0
+
+    def finalize(self):
+        self.notes.sort(key=lambda n: (n.q, n.p))
+        if not self.notes:
+            raise ValueError("No pitched piano notes found")
+        if any(n.p < 21 or n.p > 108 for n in self.notes):
+            raise ValueError("Use an 88-key piano arrangement in the range A0–C8")
+        if any(
+            n.q < 0
+            or n.d <= 0
+            or not math.isfinite(n.q + n.d)
+            or n.v not in range(1, 128)
+            for n in self.notes
+        ):
+            raise ValueError("Invalid note time, duration or velocity")
+        self.length = max(self.length, max(n.q + n.d for n in self.notes))
+        self.tempo = sorted(dict(self.tempo).items())
+        if self.tempo[0][0] != 0:
+            self.tempo.insert(0, (0.0, 120.0))
+        if any(bpm <= 0 or not math.isfinite(bpm) for _, bpm in self.tempo):
+            raise ValueError("Invalid tempo")
+        elapsed, self.ticks, self.seconds, self.bpms = 0.0, [], [], []
+        for q, bpm in self.tempo:
+            if self.ticks:
+                elapsed += (q - self.ticks[-1]) * 60 / self.bpms[-1]
+            self.ticks.append(q)
+            self.seconds.append(elapsed)
+            self.bpms.append(bpm)
+        self.duration = self.original_seconds or self.time(self.length) + 0.72
+        return self
+
+    def time(self, q):
+        i = max(0, bisect_right(self.ticks, q) - 1)
+        return self.seconds[i] + (q - self.ticks[i]) * 60 / self.bpms[i]
+
+
+def assign_hands(notes, split=60):
+    # Keep close chords together. A bass separated by a wide interval takes priority.
+    items = sorted(notes, key=lambda x: (x.q, x.p))
+    i = 0
+    while i < len(items):
+        j = i + 1
+        while j < len(items) and items[j].q - items[i].q < 0.065:
+            j += 1
+        group = sorted(items[i:j], key=lambda n: n.p)
+
+        def cost(k):
+            value = 0
+            for side, preferred in [(group[:k], split - 9), (group[k:], split + 7)]:
+                if side:
+                    span = side[-1].p - side[0].p
+                    value += 4 * max(span - 12, 0) ** 2 + 100 * max(len(side) - 5, 0)
+                    value += sum((n.p - preferred) ** 2 * 0.016 for n in side)
+            if k and k < len(group):
+                value += 1.8 - 0.6 * min(14, group[k].p - group[k - 1].p)
+            return value
+
+        cut = min(range(len(group) + 1), key=cost)
+        for k, n in enumerate(group):
+            if not n.h:
+                n.h = "L" if k < cut else "R"
+        i = j
+
+
+def from_json(path):
+    from music21 import pitch
+
+    x = json.loads(path.read_text(encoding="utf-8"))
+    result = Piece(
+        tempo=[(0.0, float(x["bpm"]))],
+        meter=x.get("meter", "4/4"),
+        fifths=int(x.get("fifths", 0)),
+    )
+    result.title = str(x.get("title", ""))
+    total = 4 * Fraction(result.meter)
+    q = Fraction(0)
+    for number, bar in enumerate(x["bars"], 1):
+        if "bpm" in bar:
+            result.tempo.append((float(q), float(bar["bpm"])))
+        for h in ["R", "L"]:
+            pos = Fraction(0)
+            for entry in bar[h].split():
+                keys, dur, *vel = entry.split(":")
+                d = Fraction(dur)
+                if d <= 0:
+                    raise ValueError(f"Bar {number} has a non-positive duration")
+                if keys != "R":
+                    for name in keys.split("+"):
+                        k = pitch.Pitch(name.replace("b", "-"))
+                        if k.octave is None:
+                            raise ValueError(f"Please specify the octave for {name}")
+                        result.notes.append(
+                            Note(
+                                float(q + pos),
+                                float(d),
+                                k.midi,
+                                int(vel[0]) if vel else (68 if h == "L" else 86),
+                                h,
+                                k.nameWithOctave,
+                            )
+                        )
+                pos += d
+            if pos != total:
+                raise ValueError(
+                    f"Bar {number}, {h}: got {pos} quarters, expected {total}"
+                )
+        q += total
+    result.length = float(q)
+    return result
+
+
+def from_midi(path, force_split=False):
+    f = mido.MidiFile(str(path))
+    if f.type == 2 or f.ticks_per_beat <= 0:
+        raise ValueError("Please supply a synchronous PPQN MIDI file")
+    result, tracks, meters, signatures = Piece(), [], [], []
+    for track in f.tracks:
+        pending, tick, notes = defaultdict(deque), 0, []
+        for ev in track:
+            tick += ev.time
+            q = tick / f.ticks_per_beat
+            if ev.type == "set_tempo":
+                result.tempo.append((q, mido.tempo2bpm(ev.tempo)))
+            elif ev.type == "time_signature":
+                meters.append((q, f"{ev.numerator}/{ev.denominator}"))
+            elif ev.type == "key_signature":
+                signatures.append((q, ev.key))
+            elif getattr(ev, "channel", 9) != 9:
+                if ev.type == "control_change" and ev.control == 64:
+                    result.pedals.append((q, ev.value))
+                if ev.type == "note_on" and ev.velocity:
+                    pending[ev.channel, ev.note].append((q, ev.velocity))
+                elif (
+                    ev.type in ("note_on", "note_off") and pending[ev.channel, ev.note]
+                ):
+                    start, vel = pending[ev.channel, ev.note].popleft()
+                    if q > start:
+                        notes.append(Note(start, q - start, ev.note, vel))
+        for (_, p), queue in pending.items():
+            for start, vel in queue:
+                notes.append(
+                    Note(start, max(0.125, tick / f.ticks_per_beat - start), p, vel)
+                )
+                result.warnings.append("Repaired MIDI note without note-off")
+        if notes:
+            tracks.append(notes)
+            result.length = max(result.length, tick / f.ticks_per_beat)
+    if meters:
+        result.meter = min(meters)[1]
+        if len({m for _, m in meters}) > 1:
+            result.warnings.append(
+                "Meter changes in MIDI simplified to the first meter for display"
+            )
+    if signatures:
+        from music21 import key
+
+        result.fifths = key.Key(min(signatures)[1].replace("b", "-")).sharps
+    if len(tracks) == 2 and not force_split:
+        tracks.sort(key=lambda t: median(n.p for n in t))
+        for hand, track in zip("LR", tracks):
+            for n in track:
+                n.h = hand
+    elif len(tracks) > 2:
+        result.warnings.append(
+            "Merged pitched MIDI tracks. Check the part split or use a piano reduction"
+        )
+    result.notes = sum(tracks, [])
+    return result
+
+
+def from_xml(path, force_split=False):
+    from defusedxml import ElementTree as safe
+    from music21 import converter, key, meter, stream, tempo
+
+    if path.suffix.lower() == ".mxl":
+        with zipfile.ZipFile(path) as archive:
+            manifest = safe.fromstring(archive.read("META-INF/container.xml"))
+            name = next(
+                el.get("full-path")
+                for el in manifest.iter()
+                if el.tag.endswith("rootfile")
+            )
+            if archive.getinfo(name).file_size > 50_000_000:
+                raise ValueError("Score is too large")
+            data = archive.read(name)
+    else:
+        data = path.read_bytes()
+    safe.fromstring(data)
+    s = converter.parseData(data.decode("utf-8-sig"), format="musicxml")
+    if not isinstance(s, stream.Score):
+        raise ValueError("Expected one piano score")
+    if s.recurse().getElementsByClass("Repeat"):
+        s = s.expandRepeats()
+    parts = list(s.parts)
+    piece = Piece(length=float(s.highestTime))
+    ts = s.recurse().getElementsByClass(meter.TimeSignature).first()
+    ks = s.recurse().getElementsByClass(key.KeySignature).first()
+    if ts:
+        piece.meter = ts.ratioString
+    if ks:
+        piece.fifths = ks.sharps
+    for mm in s.recurse().getElementsByClass(tempo.MetronomeMark):
+        if mm.getQuarterBPM():
+            piece.tempo.append(
+                (float(mm.getOffsetInHierarchy(s)), float(mm.getQuarterBPM()))
+            )
+    if len(parts) == 2 and not force_split:
+        piece.written = s
+    for i, part in enumerate(parts):
+        merged = part.stripTies(matchByPitch=True)
+        for ev in merged.flatten().notes:
+            if ev.duration.isGrace or ev.quarterLength <= 0:
+                piece.warnings.append("Grace notes are not played")
+                continue
+            for pp in ev.pitches:
+                piece.notes.append(
+                    Note(
+                        float(ev.offset + part.offset),
+                        float(ev.quarterLength),
+                        pp.midi,
+                        ev.volume.velocity or (84 if i == 0 else 67),
+                        "RL"[i] if piece.written is not None else "",
+                        pp.nameWithOctave,
+                    )
+                )
+    return piece
+
+
+def load(path, bpm=None, split=None, threshold=0.70):
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        piece = from_json(path)
+    elif suffix in (".mid", ".midi"):
+        piece = from_midi(path, split is not None)
+    elif suffix in (".musicxml", ".xml", ".mxl"):
+        piece = from_xml(path, split is not None)
+    elif suffix in (
+        ".mp3",
+        ".wav",
+        ".flac",
+        ".m4a",
+        ".ogg",
+        ".opus",
+        ".aif",
+        ".aiff",
+        ".aac",
+        ".mp4",
+        ".mov",
+    ):
+        from transcribe import extract
+
+        found, duration, guess = extract(path, threshold)
+        rate = (bpm or guess) / 60
+        piece = Piece(
+            tempo=[(0.0, rate * 60)], original_seconds=duration, length=duration * rate
+        )
+        piece.notes = [Note(a * rate, (b - a) * rate, p, v) for a, b, p, v in found]
+        piece.warnings.append(
+            f"Audio transcription is approximate. Review attacks, hands and {rate * 60:g} BPM"
+        )
+    else:
+        raise ValueError(
+            "For a score photo or PDF first follow the recognition steps in SKILL.md"
+        )
+    if bpm:
+        piece.tempo = [(0.0, float(bpm))]
+        if piece.written is not None:
+            from music21 import tempo
+
+            for mm in list(
+                piece.written.recurse().getElementsByClass(tempo.MetronomeMark)
+            ):
+                mm.activeSite.remove(mm)
+            piece.written.parts[0].insert(0, tempo.MetronomeMark(number=float(bpm)))
+    if split is not None:
+        for n in piece.notes:
+            n.h = "L" if n.p < split else "R"
+    else:
+        assign_hands(piece.notes)
+    return piece.finalize()
+
+
+def write_midi(piece, path):
+    mf = mido.MidiFile(type=1, ticks_per_beat=960)
+
+    def track(items):
+        t, last = mf.add_track(), 0
+        for q, pri, msg in sorted(items, key=lambda v: v[:2]):
+            tick = round(960 * q)
+            msg.time = tick - last
+            t.append(msg)
+            last = tick
+        t.append(
+            mido.MetaMessage(
+                "end_of_track", time=max(0, round(960 * piece.length) - last)
+            )
+        )
+
+    a, b = map(int, piece.meter.split("/"))
+    keyname = [
+        "Cb",
+        "Gb",
+        "Db",
+        "Ab",
+        "Eb",
+        "Bb",
+        "F",
+        "C",
+        "G",
+        "D",
+        "A",
+        "E",
+        "B",
+        "F#",
+        "C#",
+    ][max(0, min(14, piece.fifths + 7))]
+    track(
+        [
+            (0.0, 0, mido.MetaMessage("time_signature", numerator=a, denominator=b)),
+            (0.0, 0, mido.MetaMessage("key_signature", key=keyname)),
+        ]
+        + [
+            (q, 1, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))
+            for q, bpm in piece.tempo
+        ]
+    )
+    for channel, h in enumerate("RL"):
+        events = [(0.0, 0, mido.MetaMessage("track_name", name=h))]
+        for n in piece.notes:
+            if n.h == h:
+                events.extend(
+                    [
+                        (
+                            n.q,
+                            3,
+                            mido.Message(
+                                "note_on", note=n.p, velocity=n.v, channel=channel
+                            ),
+                        ),
+                        (
+                            max(n.q + 1 / 960, n.q + n.d),
+                            1,
+                            mido.Message("note_off", note=n.p, channel=channel),
+                        ),
+                    ]
+                )
+        for q, v in piece.pedals:
+            events.append(
+                (
+                    q,
+                    2,
+                    mido.Message(
+                        "control_change", control=64, value=v, channel=channel
+                    ),
+                )
+            )
+        track(events)
+    mf.save(str(path))

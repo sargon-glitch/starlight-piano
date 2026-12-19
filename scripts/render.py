@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Render Starlight Piano without uploading music or using a web service."""
+
+import argparse
+import json
+import math
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from engrave import pages, write_score
+from fingering import plan
+from piece import load, write_midi
+from sound import play
+
+HERE = Path(__file__).resolve().parent
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("input", type=Path)
+    p.add_argument("--out", type=Path, required=True, help="dedicated output folder")
+    p.add_argument("--bpm", type=float, help="override quarter-note BPM")
+    p.add_argument(
+        "--split",
+        type=int,
+        help="first MIDI pitch for right hand, overrides track hints",
+    )
+    p.add_argument(
+        "--grid",
+        type=int,
+        choices=(2, 3, 4, 6, 8),
+        default=4,
+        help="notation divisions per quarter",
+    )
+    p.add_argument(
+        "--threshold", type=float, default=0.70, help="audio attack threshold"
+    )
+    p.add_argument(
+        "--recording",
+        type=Path,
+        help="use a pre-aligned recording alongside a corrected score or MIDI",
+    )
+    p.add_argument("--sf2", type=Path, help="custom GM instrument bank")
+    p.add_argument("--fps", type=int, choices=(24, 25, 30, 50, 60), default=30)
+    p.add_argument("--size", choices=("720", "1080"), default="720")
+    p.add_argument("--meteors", choices=("off", "sparse", "normal"), default="normal")
+    p.add_argument(
+        "--seconds", type=float, help="render a short preview starting at zero"
+    )
+    p.add_argument(
+        "--prepare-only", action="store_true", help="stop before video encoding"
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="replace earlier outputs in the specified folder",
+    )
+    a = p.parse_args()
+    source = a.input.resolve()
+    if not source.is_file():
+        p.error("input file does not exist")
+    if a.bpm is not None and not 5 <= a.bpm <= 480:
+        p.error("BPM must be 5–480")
+    if not 0.1 <= a.threshold <= 0.95 or (
+        a.seconds is not None and not 0.1 <= a.seconds <= 21600
+    ):
+        p.error("invalid threshold or seconds")
+    out = a.out.resolve()
+    if source.parent == out or out.is_file():
+        p.error("use a separate output directory")
+    if out.exists() and any(out.iterdir()) and not a.force:
+        p.error("output folder is not empty. Use a new path or --force")
+    for binary in ["ffmpeg", "ffprobe", "node"] if not a.prepare_only else []:
+        if not shutil.which(binary):
+            p.error("Missing " + binary)
+    out.mkdir(parents=True, exist_ok=True)
+    piece = load(source, a.bpm, a.split, a.threshold)
+    if a.recording:
+        if not a.recording.is_file() or a.recording.resolve().parent == out:
+            p.error("Provide a separate recording outside the output folder")
+        if piece.original_seconds:
+            p.error("Use --recording with notes, not with a second audio file")
+        info = json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=codec_type:format=duration",
+                    "-of",
+                    "json",
+                    str(a.recording.resolve()),
+                ]
+            )
+        )
+        if not info.get("streams"):
+            p.error("The recording has no audio stream")
+        duration = float(info["format"]["duration"])
+        if abs(piece.time(piece.length) - duration) > 1.0:
+            piece.warnings.append(
+                "Score length differs from recording by more than 1s. Review sync before sharing"
+            )
+        piece.duration = duration
+    data = plan(piece)
+    write_midi(piece, out / "performance.mid")
+    xml = out / "score.musicxml"
+    write_score(piece, xml, a.grid)
+    data["pages"] = pages(piece, xml, out, a.grid)
+    audio = (
+        a.recording.resolve()
+        if a.recording
+        else source
+        if piece.original_seconds
+        else out / "piano.wav"
+    )
+    sound = (
+        "source" if a.recording or piece.original_seconds else play(piece, audio, a.sf2)
+    )
+    length = min(piece.duration, a.seconds or piece.duration)
+    frames = math.ceil(length * a.fps)
+    data.update(
+        fps=a.fps,
+        frames=frames,
+        duration=length,
+        tempo=piece.tempo,
+        meter=piece.meter,
+        meteors=a.meteors,
+        sound=sound,
+        warnings=sorted(set(piece.warnings)),
+    )
+    manifest = out / "timeline.json"
+    manifest.write_text(
+        json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    print(
+        f"{len(piece.notes)} notes / {len(data['pages'])} systems / {sound} / {length:.2f}s",
+        flush=True,
+    )
+    for warning in data["warnings"]:
+        print("Review:", warning, file=sys.stderr)
+    if a.prepare_only:
+        return
+    W, H = (1920, 1080) if a.size == "1080" else (1280, 720)
+    player = ["node", str(HERE / "stage.js"), str(manifest), str(W)]
+    movie = out / "piano.mp4"
+    temp = out / "rendering.mp4"
+    args = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostdin",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        f"{W}x{H}",
+        "-r",
+        str(a.fps),
+        "-i",
+        "pipe:0",
+        "-i",
+        str(audio),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "16",
+        "-pix_fmt",
+        "yuv420p",
+        "-threads",
+        "3",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-af",
+        "apad",
+        "-t",
+        f"{frames / a.fps:.8f}",
+        "-map_metadata",
+        "-1",
+        "-movflags",
+        "+faststart",
+        str(temp),
+    ]
+    with subprocess.Popen(player, stdout=subprocess.PIPE) as proc:
+        try:
+            subprocess.run(args, check=True, stdin=proc.stdout)
+        finally:
+            proc.stdout.close()
+        if proc.wait():
+            raise RuntimeError("Stage renderer failed")
+    streams = json.loads(
+        subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(temp)]
+        )
+    )["streams"]
+    if (
+        len(streams) != 2
+        or int(streams[0]["nb_frames"]) != frames
+        or streams[1]["codec_type"] != "audio"
+    ):
+        raise RuntimeError("Video verification failed")
+    temp.replace(movie)
+    print(movie)
+
+
+if __name__ == "__main__":
+    main()

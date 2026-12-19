@@ -1,0 +1,117 @@
+"""Local piano transcription. ONNX model courtesy of Spotify, see ../assets."""
+
+import hashlib
+import subprocess
+from pathlib import Path
+
+import numpy as np
+
+RATE = 22050
+HOP = 256
+MODEL = Path(__file__).resolve().parents[1] / "assets" / "basic-pitch.onnx"
+
+
+def activations(sound):
+    import onnxruntime as ort
+
+    ort.disable_telemetry_events()
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 2
+    opts.inter_op_num_threads = 1
+    if (
+        hashlib.sha256(MODEL.read_bytes()).hexdigest()
+        != "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec"
+    ):
+        raise ValueError("Basic Pitch model missing or changed")
+    session = ort.InferenceSession(str(MODEL), opts, providers=["CPUExecutionProvider"])
+    # Fixed-hop overlap-save. Both retained boundaries stay on the original sample clock.
+    batch = np.pad(sound, (16 * HOP, 43844))
+    chunks = []
+    for start in range(0, len(sound), 140 * HOP):
+        window = batch[start : start + 43844][None, :, None]
+        out = session.run(
+            ["StatefulPartitionedCall:1", "StatefulPartitionedCall:2"],
+            {session.get_inputs()[0].name: window},
+        )
+        chunks.append(np.stack(out)[:, 0, 16:156])
+    return np.concatenate(chunks, axis=1)[:, : (len(sound) + HOP - 1) // HOP]
+
+
+def tempo_guess(strength):
+    # Test the pulse and its subdivision. A performer can supply a better BPM.
+    env = np.maximum(0, strength - np.median(strength))
+    if len(env) < 240 or env.max() < 0.1:
+        return 100
+    scores = {}
+    for bpm in range(55, 181):
+        lag = 60 * RATE / HOP / bpm
+        score = 0
+        for factor, weight in [(1, 1), (2, 0.42), (0.5, 0.26), (3, 0.23)]:
+            k = round(lag * factor)
+            if 0 < k < len(env):
+                score += weight * float(env[k:] @ env[:-k])
+        scores[bpm] = score * np.exp(-0.18 * np.log(bpm / 105) ** 2)
+    return max(scores, key=scores.get)
+
+
+def extract(source, threshold=0.70):
+    audio = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            str(source),
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            str(RATE),
+            "-f",
+            "f32le",
+            "-",
+        ]
+    )
+    sound = np.frombuffer(audio, dtype="<f4")
+    if not len(sound) or np.max(abs(sound)) < 0.0001:
+        raise ValueError("Recording is empty or silent")
+    duration = len(sound) / RATE
+    frames, attacks = activations(sound / max(0.08, abs(sound).max()))
+    lift = np.maximum(0.0, frames - np.pad(frames, ((3, 0), (0, 0)))[:-3])
+    peaks = np.maximum(attacks, lift * 0.91)
+    strength = np.max(peaks, axis=1)
+    result = []
+    for idx in range(88):
+        sal = np.r_[0.0, peaks[:, idx], 0.0]
+        held = frames[:, idx]
+        candidates = np.flatnonzero(
+            (sal[1:-1] >= threshold) & (sal[1:-1] > sal[:-2]) & (sal[1:-1] >= sal[2:])
+        )
+        starts = []
+        for point in candidates:
+            if starts and point - starts[-1] < 6:
+                if peaks[point, idx] > peaks[starts[-1], idx]:
+                    starts[-1] = point
+            else:
+                starts.append(point)
+        for start, stop in zip(starts, starts[1:] + [len(held)]):
+            end, gap = start, 0
+            for frame in range(start, stop):
+                if held[frame] > threshold * 0.54:
+                    end, gap = frame + 1, 0
+                else:
+                    gap += 1
+                if gap > 5:
+                    break
+            if end - start < 6:
+                continue
+            t = max(0.0, start * HOP / RATE - 0.012)
+            v = int(np.clip(np.percentile(held[start:end], 75) * 120, 35, 117))
+            result.append((t, min(duration, end * HOP / RATE), idx + 21, v))
+    if not result:
+        raise ValueError(
+            "No stable notes detected. Try clean isolated piano or a lower --threshold."
+        )
+    return sorted(result), duration, int(tempo_guess(strength))

@@ -1,0 +1,50 @@
+---
+name: starlight-piano
+description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and animated translucent hands on a piano. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、音频转谱、星空流星钢琴，默认无舞者。
+---
+
+# 暮色钢琴
+
+将用户提供的曲子做成可播放的钢琴视频，附上可编辑的谱和 MIDI。上方五线谱跟随音符点亮，中间的晚霞城市保留空景，流星偶尔划过。下方的半透明双手随实际音高和节奏弹奏。左手暖金，右手淡紫。默认不放舞者、片头、账号名、字幕和水印。
+
+## 执行顺序
+
+1. 找到本文件所在目录。在该目录执行下方命令，输入和输出使用绝对路径，运行前把示意路径替换为当前实际文件。首次运行按 [安装说明](README.md) 准备 Python、Node 和 FFmpeg。用户素材保存在本次任务的输出目录之外。不要把用户的文件复制进 Skill 仓库或发送给在线识谱服务。
+2. 先选音符来源。若用户同时给了 MIDI、谱图和音频，优先使用与演奏对应的双轨 MIDI 或双谱表 MusicXML，用谱图核对。需要原声时检查速度、起拍和小节是否一致。音频与谱子有删节、长前奏或不同速度处理时，先对齐时间，或从原声重新转录。不要仅按总时长拉伸画面。
+3. 先做短样片并检查下方的验收项。已确定效果且未要求等候的任务，继续生成完整成片。样片和成片用不同输出目录。用户只要求预览时，先交付预览。
+4. 必须检查实际产物，回复中直接链接 MP4、MusicXML、MIDI。说明是原录音还是合成琴声，标明指法为推算。转谱时说明哪些小节或声部需要校对。缺少依赖时优先在独立环境安装并复试，保留已有成功产物。
+
+## 输入
+
+### MusicXML、MXL、MIDI、已录入的 JSON
+
+```bash
+python scripts/render.py "/path/piece.musicxml" --out "/path/preview" --seconds 6
+python scripts/render.py "/path/piece.musicxml" --out "/path/final" --size 1080
+```
+
+将输入路径替换为 .mid、.midi、.mxl 或 .json 即可。双谱表 MusicXML 采用上右下左，两条含音符的 MIDI 轨按音区分手。单轨输入会推算左右手。指定 `--split 60` 会强制以中央 C 为右手下限，仅在适合该曲时使用。尊重谱内速度。没有速度标记时先参考曲风与用户给出的速度，脚本默认每分钟 120 个四分音符。手动 `--bpm` 会覆盖变速。
+
+### 音频
+
+```bash
+python scripts/render.py "/path/solo.wav" --out "/path/transcription" --prepare-only
+python scripts/render.py "/path/transcription/performance.mid" --recording "/path/solo.wav" --out "/path/final"
+```
+
+第一步读取原声，离线推断音符、速度和分手。检查 timeline.json 的 tempo、warnings 和 line-*.png，对照开头、中间和结尾的重拍。用用户提供的速度重新分析时，例如加 `--bpm 130`。误检余音时将 `--threshold` 从 0.70 提到 0.76，漏掉轻音时可试 0.58。检查结果后再选用。可编辑中间 MIDI 或换用校对好的带时间信息的 MIDI 进行第二步。原声是时间基准。若只需一次导出，直接用音频作为输入并省去 `--prepare-only`。混音、人声、混响、踏板和复杂和弦容易造成误差。无法保证还原原谱。
+
+### 谱子照片、截图、扫描 PDF
+
+```bash
+python scripts/read_sheet.py "/path/score.pdf" --out "/path/pages"
+```
+
+读取每页图片，按系统、小节逐一识谱。若图片已在对话中清晰可读，可直接识读。按 [识谱与校对](references/score-entry.md) 录入双谱表 JSON 或 MusicXML。检查调号、八度、弱起、休止、连音与两手拍数。若已安装 Audiveris，可用 `--audiveris` 生成候选 MXL 后对照原图。无法看清的具体小节先标为待核对。不得把有疑点的音符假装成精确复原。将核对过的文件作为乐谱输入继续渲染。
+
+## 验收
+
+- 用 ffprobe 确认有 H.264 视频和 AAC 音轨，片尾没有被截断。检查开头、中段、最后一个和弦及换行处。全曲的 note-on、谱面高亮、按键应在同一拍出现。
+- 打开 timeline.json。谱行的 start 按秒递增。每只手 finger 1 为拇指，5 为小指。双手交叉、超大跨度、单手六音以上的段落要复核。复杂指法是示意，不能声称与原演奏者一致。
+- 确认天空无遮挡，流星只在景色层。可选 `--meteors sparse` 降低频率或 `--meteors off` 关闭。舞者留作独立创作步骤。
+- 如果输出为分段试片，明确持续时间。用户要求保留原录音时避免交付重新合成的音轨。
