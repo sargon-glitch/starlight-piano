@@ -149,7 +149,7 @@ function light(c, n, r, t) {
 }
 function floating(data, dir, ratio) {
   const strip = data.ribbon;
-  const pos = camera(strip.notes, data.duration, data.fps, strip.width);
+  const pos = camera(strip.notes, data.duration + (data.start || 0), data.fps, strip.width);
   const images = new Map(),
     bg = backdrop(ratio);
   const traces = [],

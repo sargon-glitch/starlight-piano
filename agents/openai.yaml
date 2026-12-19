@@ -1,4 +1,4 @@
 interface:
   display_name: "暮色钢琴"
-  short_description: "钢琴扒谱、录音对齐和悬浮跟谱，搭配流星夜景和双手弹奏"
-  default_prompt: "请用 $starlight-piano 把我提供的钢琴谱或录音做成无舞者的钢琴演奏视频，并附上可编辑的谱和 MIDI。"
+  short_description: "钢琴扒谱、录音对齐和悬浮跟谱，搭配流星夜景和随谱演奏的水晶手"
+  default_prompt: "请用 $starlight-piano 把我提供的钢琴谱或录音做成悬浮跟谱视频，使用暖橙和淡紫反光的水晶手，保留夜景和流星，不加舞者，并附上可编辑的谱和 MIDI。"

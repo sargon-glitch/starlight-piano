@@ -1,10 +1,10 @@
 # 暮色钢琴 · Starlight Piano
 
-把钢琴谱或独奏录音做成带声音的 MP4。上方五线谱逐音点亮，中间是晚霞中的城市与偶尔划过的流星，下方的半透明双手在琴键上演奏。左手为暖金色，右手为淡紫色。天空保持空景，全程无舞者。
+把钢琴谱或独奏录音做成带声音的 MP4。上方五线谱逐音点亮，中间是晚霞中的城市与偶尔划过的流星，下方的水晶手按新曲谱演奏。左手反射暖橙键光，右手反射淡紫键光。天空保持空景，全程无舞者。
 
 ![暮色来信悬浮跟谱截帧](examples/floating.jpg)
 
-**1.2 支持保留原视频的双手和琴键。** 同一首《暮色来信》可以分别看 [连续悬浮版](examples/floating.mp4) 和 [固定分行版](examples/dusk.mp4)。两种模式共用琴键和双手的时间轴。
+**1.3 默认生成水晶手。** 不需要手部视频。换曲时复用手型和材质，按每首曲子的音高、节奏和力度计算动作。可直接看《暮色来信》的 [60 帧悬浮跟谱版](examples/floating.mp4) 和 [旧版简化手型](examples/dusk.mp4)。[手势参数、逐音时间表和检查方法](references/crystal-hands.md)
 
 **原创示例文件**　·　[MusicXML](examples/dusk.musicxml)　·　[MIDI](examples/dusk.mid)　·　[输入文件](examples/dusk.json)
 
@@ -38,7 +38,8 @@ python scripts/render.py examples/dusk.json --out out/demo
 
 ```bash
 # 用内置原创示例直接生成悬浮跟谱版
-python scripts/render.py examples/dusk.json --view floating --out out/floating
+python scripts/render.py examples/dusk.musicxml --hands crystal --view floating --fps 60 --out out/floating
+node scripts/check-hands.js out/floating/timeline.json
 
 # 有谱也有对应录音，双手按录音中的演奏速度跟随
 python scripts/render.py piece.musicxml --recording take.wav --align --view floating --out out/take
@@ -98,7 +99,10 @@ python scripts/read_sheet.py sheet.pdf --out out/omr --audiveris
 
 | 选项 | 默认行为 |
 |---|---|
-| `--view classic` 或 `floating` | 默认分行显示，悬浮版连续滚动，分色光轨连接同一只手的音 |
+| `--hands crystal` 或 `simple` | 默认生成水晶手，保留旧简化手型选项。使用原视频裁切时省略该参数 |
+| `--start 12.5 --seconds 10` | 从第 12.5 秒预览 10 秒，保留前后乐谱。时间轴和 MIDI、MusicXML 使用原曲时间与范围 |
+| `--note-times file.json` | 以双谱表 MusicXML、逐音时间表和对应的 `--recording` 驱动手指，替代自动对齐 |
+| `--view classic` 或 `floating` | 命令行默认分行显示，Skill 默认选用连续滚动的悬浮版，分色光轨连接同一只手的音 |
 | `--align` | 与 `--recording` 合用，按匹配到的音符自动跟随变速与开头留白 |
 | `--engine auto` | 优先用已安装的钢琴模型，未安装时用内置模型。可固定 `basic` 或 `piano` |
 | `--piano-model` | 指定已校验的本地专用权重路径 |
@@ -119,7 +123,7 @@ python scripts/read_sheet.py sheet.pdf --out out/omr --audiveris
 
 ## 适用范围
 
-- 面向 88 键钢琴。手型为程序绘制的半透明动画，按音高和跨度估算指法。按键、声音和手腕都在同一时间线上，遇到大跳时提前抬手。快速交叉、超大和弦与同手六音以上可能出现简化，适合观看与跟谱，不宜当作老师核定的指法。
+- 面向 88 键钢琴。采用程序生成的曲面和屏幕空间折射，按音高和跨度推算指法。按键、声音和手腕都在同一时间线上，遇到大跳时提前抬手。快速交叉、超大和弦与同手六音以上可能出现简化，适合观看与跟谱，不宜当作老师核定的指法。
 - MIDI 和录音的谱面会量化节奏，同一手同一时刻的音组合成和弦，复杂复调会简化。原 MIDI 的发声时刻独立保留。仅录音转谱时使用一个参考速度。变速曲可给出同版乐谱并使用 `--align`，或使用带速度图的 MIDI。
 - 轻量模式使用随包提供的 [Spotify Basic Pitch](https://github.com/spotify/basic-pitch) 0.4.0 ONNX 模型。模型文件取自官方 Python wheel 的 `basic_pitch/saved_models/icassp_2022/nmp.onnx`，未修改。见 [Apache 2.0 许可](assets/BASIC-PITCH-LICENSE.txt) 和 [声明](assets/BASIC-PITCH-NOTICE.txt)。不含用户提供的视频、音轨、曲谱或第三方音色库。
 

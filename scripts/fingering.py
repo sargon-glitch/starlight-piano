@@ -85,22 +85,43 @@ def solve_hand(performance, hand, warnings):
     return wrist[::-1]
 
 
-def plan(piece, *, infer_fingers=True):
+def plan(piece, *, infer_fingers=True, window=None):
+    # Room on both sides of an excerpt lets the wrists anticipate its edges.
+    notes = piece.notes
+    if window:
+        nearby = [
+            n
+            for n in notes
+            if piece.played(n)[1] >= window[0] - 1.55
+            and piece.played(n)[0] < window[1] + 1.4
+        ]
+        notes = nearby or notes
+
+    def key_off(n):
+        start, end = piece.played(n)
+        if piece.engine == "note-map" and infer_fingers:
+            # Mapped offset can include resonance. Cap the physical hold by
+            # the notated value without editing the audio or exported MIDI.
+            end = min(
+                end, start + 0.92 * max(0.09, piece.time(n.q + n.d) - piece.time(n.q))
+            )
+        return round(end, 6)
+
     events = [
         dict(
             pitch=n.p,
             hand=n.h,
             velocity=n.v,
             start=round(piece.played(n)[0], 6),
-            end=round(piece.played(n)[1], 6),
+            end=key_off(n),
         )
-        for n in piece.notes
+        for n in notes
     ]
     events.sort(key=lambda e: (e["start"], e["pitch"]))
     if not infer_fingers:
         return {"events": events}
     wrists = {h: solve_hand(events, h, piece.warnings) for h in "LR"}
-    lo, hi = min(xkey(n.p) for n in piece.notes), max(xkey(n.p) for n in piece.notes)
+    lo, hi = min(xkey(n.p) for n in notes), max(xkey(n.p) for n in notes)
     count = min(52, max(23, int(hi - lo + 6)))
     first = max(12, min(64 - count, round((lo + hi - count + 1) / 2)))
     return {"events": events, "wrists": wrists, "first": first, "count": count}

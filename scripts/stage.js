@@ -5,6 +5,7 @@ const { once } = require('node:events');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const drawSky = require('./sky');
 const { keyboard, ramp, color, glow } = require('./keyboard');
+const { buildCrystal } = require('./crystal');
 const { buildHands, upper } = require('./hands');
 async function main() {
   const [manifest, width = '1280', preview] = process.argv.slice(2);
@@ -17,7 +18,9 @@ async function main() {
   c.scale(ratio, ratio);
   c.imageSmoothingQuality = 'high';
   const board = recorded ? null : keyboard(data, ratio),
-    player = recorded ? null : buildHands(data, board, ratio);
+    player = recorded
+      ? null
+      : (data.hands === 'simple' ? buildHands : buildCrystal)(data, board, ratio);
   const score = createCanvas(W, 230 * ratio),
     paper = score.getContext('2d');
   paper.scale(ratio, ratio);
@@ -59,25 +62,26 @@ async function main() {
       glow(c, x, y, r * 0.82, r * 0.78, '#ffffffdf');
     }
   }
-  async function frame(t) {
+  async function frame(local) {
+    const t = local + (data.start || 0);
     if (moving) await moving(c, t);
     else await classic(t);
     flash *= Math.exp(-1 / data.fps / 0.15);
     while (index < notes.length && notes[index].start <= t) {
       const n = notes[index++];
       held.push(n);
-      flash = Math.max(flash, n.velocity / 127);
+      if (t - n.start <= 1 / data.fps) flash = Math.max(flash, n.velocity / 127);
     }
     held = held.filter((e) => e.end > t || t - e.start < 1 / data.fps);
     c.save();
     c.translate(0, 230);
-    drawSky(c, t, data.meteors, flash);
+    drawSky(c, local, data.meteors, flash);
     c.restore();
     if (recorded) return;
     c.save();
     c.translate(0, 444);
-    board.draw(c, held, t);
-    player.show(c, t);
+    if (data.hands === 'simple') board.draw(c, held, t);
+    player.show(c, t, held);
     c.restore();
   }
   if (preview) {

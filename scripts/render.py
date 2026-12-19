@@ -43,6 +43,17 @@ def main():
         help="retain original recording, already synchronized unless --align is given",
     )
     p.add_argument(
+        "--note-times",
+        type=Path,
+        help="supply exact per-note JSON times for MusicXML and --recording",
+    )
+    p.add_argument(
+        "--start",
+        type=float,
+        default=0,
+        help="first playback second of a video excerpt",
+    )
+    p.add_argument(
         "--engine",
         choices=["auto", "basic", "piano"],
         default="auto",
@@ -74,6 +85,11 @@ def main():
         help="key signature for newly engraved scores, negative for flats",
     )
     p.add_argument(
+        "--hands",
+        choices=["crystal", "simple"],
+        help="synthesized hands (default crystal). Cannot be combined with --keyboard-crop",
+    )
+    p.add_argument(
         "--keyboard-crop",
         type=str,
         metavar="X:Y:W:H",
@@ -89,9 +105,7 @@ def main():
     p.add_argument("--fps", type=int, choices=(24, 25, 30, 50, 60), default=30)
     p.add_argument("--size", choices=("720", "1080"), default="720")
     p.add_argument("--meteors", choices=("off", "sparse", "normal"), default="normal")
-    p.add_argument(
-        "--seconds", type=float, help="render a short preview starting at zero"
-    )
+    p.add_argument("--seconds", type=float, help="render only this many seconds")
     p.add_argument(
         "--prepare-only", action="store_true", help="stop before video encoding"
     )
@@ -110,11 +124,19 @@ def main():
         a.seconds is not None and not 0.1 <= a.seconds <= 21600
     ):
         p.error("invalid threshold or seconds")
+    if not math.isfinite(a.start) or a.start < 0:
+        p.error("--start must be a nonnegative time")
+    if a.note_times and (not a.recording or a.align or not a.note_times.is_file()):
+        p.error(
+            "--note-times requires a JSON map and --recording, and replaces --align"
+        )
     if a.align and not a.recording:
         p.error("--align needs --recording and a matching score or MIDI")
     if a.engine == "basic" and a.piano_model:
         p.error("Use --engine piano with --piano-model")
     footage = None
+    if a.keyboard_crop and a.hands:
+        p.error("--hands and --keyboard-crop select different hand sources")
     if a.keyboard_tilt and not a.keyboard_crop:
         p.error("--keyboard-tilt requires --keyboard-crop")
     if a.keyboard_crop:
@@ -165,7 +187,14 @@ def main():
         if not info.get("streams"):
             p.error("The recording has no audio stream")
         duration = float(info["format"]["duration"])
-        if a.align:
+        if a.note_times:
+            from note_map import bind_notes
+
+            try:
+                alignment = bind_notes(piece, a.note_times, duration)
+            except (ValueError, KeyError, TypeError) as error:
+                p.error(f"Invalid timing map: {error}")
+        elif a.align:
             from follow import align
             from transcribe import analyze
 
@@ -204,7 +233,14 @@ def main():
                 )
     elif a.include_pedal:
         p.error("--include-pedal requires piano transcription of audio or --align")
-    data = plan(piece, infer_fingers=not footage)
+    if a.start >= piece.duration:
+        p.error("--start exceeds the playback duration")
+    length = min(piece.duration - a.start, a.seconds or piece.duration)
+    data = plan(
+        piece,
+        infer_fingers=not footage,
+        window=(a.start, a.start + length) if a.start else None,
+    )
     if footage:
         data["keyboardSource"] = footage
     write_midi(piece, out / "performance.mid")
@@ -223,15 +259,16 @@ def main():
     sound = (
         "source" if a.recording or piece.original_seconds else play(piece, audio, a.sf2)
     )
-    length = min(piece.duration, a.seconds or piece.duration)
     frames = math.ceil(length * a.fps)
     data.update(
         fps=a.fps,
         frames=frames,
         duration=length,
+        start=a.start,
         tempo=piece.tempo,
         lead=piece.lead,
         view=a.view,
+        hands="source" if footage else (a.hands or "crystal"),
         alignment=alignment,
         engine=piece.engine or "score",
         pedals=[[round(piece.time(q), 6), v] for q, v in piece.pedals],
@@ -264,7 +301,7 @@ def main():
     if footage:
         from footage import filter_args
 
-        video_map = filter_args(footage, W, H, a.fps, length)
+        video_map = filter_args(footage, W, H, a.fps, length, start=a.start)
     args = [
         "ffmpeg",
         "-v",
@@ -301,7 +338,7 @@ def main():
         "-b:a",
         "192k",
         "-af",
-        "apad",
+        f"atrim=start={a.start:.9f},asetpts=PTS-STARTPTS,apad",
         "-t",
         f"{frames / a.fps:.8f}",
         "-map_metadata",
@@ -326,6 +363,7 @@ def main():
         len(streams) != 2
         or int(streams[0]["nb_frames"]) != frames
         or streams[1]["codec_type"] != "audio"
+        or abs(float(streams[1].get("duration", 0)) - frames / a.fps) > 0.05
     ):
         raise RuntimeError("Video verification failed")
     temp.replace(movie)

@@ -1,17 +1,21 @@
 ---
 name: starlight-piano
-description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and animated translucent hands on a piano. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、保留原演奏视频里的手型、原视频水晶手、音频转谱、钢琴扒谱、悬浮跟谱、录音对齐、星空流星钢琴，默认无舞者。
+description: Turn a piano score, scanned sheet, MIDI, MusicXML or solo-piano recording into an MP4 with synchronized grand staff, a clear twilight skyline with occasional meteors, and score-driven articulated crystal piano hands with warm and violet reflections. 钢琴可视化、钢琴曲演奏视频、谱子转视频、看手弹琴、保留原演奏视频里的手型、生成水晶手、自然手势、跨曲复用手型、原视频水晶手、音频转谱、钢琴扒谱、悬浮跟谱、录音对齐、星空流星钢琴，默认无舞者。
 ---
 
 # 暮色钢琴
 
-将用户提供的曲子做成可播放的钢琴视频，附上可编辑的谱和 MIDI。上方五线谱跟随音符点亮，中间的晚霞城市保留空景，流星偶尔划过。下方的半透明双手随实际音高和节奏弹奏。左手暖金，右手淡紫。默认不放舞者、片头、账号名、字幕和水印。
+将用户提供的曲子做成可播放的钢琴视频，附上可编辑的谱和 MIDI。上方五线谱跟随音符点亮，中间的晚霞城市保留空景，流星偶尔划过。下方默认用同一套透明水晶手。左手带暖橙反光，右手带淡紫反光。默认不放舞者、片头、账号名、字幕和水印。
 
-用户希望悬浮跟谱、镜头跟随、移动谱面或音符飞行时选 `--view floating`，先看一段含换行位置的样片。该模式在同一条连续大谱表上分手连出弧形光轨。偏好静止读谱、练习跟弹或未指定外观时，保留原版分行视图 `--view classic`。
+## 跨曲复用水晶手
 
-## 选择手部画面
+用户说“沿用之前的手型”“像 City 一样”“换首曲子”或只给了新谱、新音频时，默认用 `--hands crystal --view floating --fps 60`。固定掌形、各指比例、腕部轮廓、折射和橙紫配色。只按新曲的音符、手别、力度和节奏重新规划落键、手腕轨迹和拇指避让。曲谱和琴键共用一条时间轴。不要把别的曲子的手部画面铺到新曲子上，也不需要用户再找演奏视频。用户偏好静止读谱时用 `--view classic`，明确指定旧简化手型才用 `--hands simple`。
 
-先确认是否有用户提供的同一段钢琴演奏视频。用户希望沿用视频里的水晶手、原本的触键动作或手的橙紫色反光时，优先保留该视频的**琴键和手部整个区域**。用这段视频本身的声音对齐上方的谱子。不要叠第二套手。不要把其他曲目的按键动作移到当前曲子上。
+先用包含换位或和弦的 6 到 10 秒检查手势。可用 `--start` 从曲中取样。对生成的水晶手运行 `node scripts/check-hands.js "/path/preview/timeline.json"`，检查漏配指法、落键偏差、拇指相碰和移动最快的位置。参见[水晶手与动作验收](references/crystal-hands.md)。按键前的准备动作、重奏时的回弹、持续音时指尖是否滑动都要看实际画面。
+
+### 仅在明确要求保留同一次演奏的原画面时
+
+同一段演奏视频可以用 `--keyboard-crop` 保留整个键盘和手的区域。省略 `--hands`，使用视频原声对齐上方的谱子。仅作造型参考的视频不进入这一步。
 
 对示例尺寸 1024 × 576、琴键右侧比左侧高 28 像素的画面，若校正后演奏区域从第 250 行开始，高 302 像素，可运行以下命令。其他视频先对照首段、中段和结尾，量取演奏区域并替换参数。参数单位和校正方向见 [安装及使用说明](README.md)。
 
@@ -33,8 +37,8 @@ python scripts/render.py "/path/score.musicxml" --recording "/path/performance.m
 ### MusicXML、MXL、MIDI、已录入的 JSON
 
 ```bash
-python scripts/render.py "/path/piece.musicxml" --out "/path/preview" --seconds 6
-python scripts/render.py "/path/piece.musicxml" --out "/path/final" --size 1080
+python scripts/render.py "/path/piece.musicxml" --hands crystal --view floating --fps 60 --out "/path/preview" --seconds 6
+python scripts/render.py "/path/piece.musicxml" --hands crystal --view floating --fps 60 --out "/path/final" --size 1080
 ```
 
 将输入路径替换为 .mid、.midi、.mxl 或 .json 即可。双谱表 MusicXML 采用上右下左，两条含音符的 MIDI 轨按音区分手。单轨输入会推算左右手。指定 `--split 60` 会强制以中央 C 为右手下限，仅在适合该曲时使用。尊重谱内速度。没有速度标记时先参考曲风与用户给出的速度，脚本默认每分钟 120 个四分音符。手动 `--bpm` 会覆盖变速。
@@ -42,10 +46,10 @@ python scripts/render.py "/path/piece.musicxml" --out "/path/final" --size 1080
 ### 同时给了乐谱和演奏录音
 
 ```bash
-python scripts/render.py "/path/score.musicxml" --recording "/path/take.wav" --align --view floating --out "/path/follow"
+python scripts/render.py "/path/score.musicxml" --recording "/path/take.wav" --align --hands crystal --view floating --fps 60 --out "/path/follow"
 ```
 
-先确认两份材料是同一调、同一段编配。使用 `--align`，保留谱面和原录音，按起音组推断时间轴。查看 `timeline.json` 内的 `alignment`，区分匹配的起音组数和独立匹配的音符数。检查 `fromScore` 中沿用乐谱的音，抽查重复段与最后一拍。匹配不足时检查漏掉的反复、移调或删节，不要强行导出。原本同步的演奏 MIDI 加原声时，直接使用 `--recording` 即可。
+如果附有逐音时间表，用 `--note-times` 替代 `--align`，详见[手势说明](references/crystal-hands.md)。没有时间表时先确认两份材料是同一调、同一段编配。使用 `--align`，保留谱面和原录音，按起音组推断时间轴。查看 `timeline.json` 内的 `alignment`，区分匹配的起音组数和独立匹配的音符数。检查 `fromScore` 中沿用乐谱的音，抽查重复段与最后一拍。匹配不足时检查漏掉的反复、移调或删节，不要强行导出。原本同步的演奏 MIDI 加原声时，直接使用 `--recording` 即可。
 
 ### 音频
 
@@ -53,7 +57,7 @@ python scripts/render.py "/path/score.musicxml" --recording "/path/take.wav" --a
 
 ```bash
 python scripts/render.py "/path/solo.wav" --out "/path/transcription" --prepare-only
-python scripts/render.py "/path/transcription/performance.mid" --recording "/path/solo.wav" --out "/path/final"
+python scripts/render.py "/path/transcription/performance.mid" --recording "/path/solo.wav" --out "/path/final" --view floating --hands crystal --fps 60
 ```
 
 第一步读取原声，离线推断音符、速度和分手。检查 timeline.json 的 tempo、warnings 和 line-*.png，对照开头、中间和结尾的重拍。用用户提供的速度重新分析时，例如加 `--bpm 130`。可用 `--fifths -3` 指定三个降号。误检余音时将 `--threshold` 从 0.70 提到 0.76，漏掉轻音时可试 0.58。检查结果后再选用。可编辑中间 MIDI 或换用校对好的带时间信息的 MIDI 进行第二步。原声是时间基准。若只需一次导出，直接用音频作为输入并省去 `--prepare-only`。混音、人声、混响、踏板和复杂和弦容易造成误差。无法保证还原原谱。
@@ -68,7 +72,7 @@ python scripts/read_sheet.py "/path/score.pdf" --out "/path/pages"
 
 ## 验收
 
-- 用 ffprobe 确认有 H.264 视频和 AAC 音轨，片尾没有被截断。检查开头、中段、最后一个和弦及换行处。全曲的 note-on、谱面高亮、按键应在同一拍出现。
+- 用 ffprobe 分别核对 H.264 视频和 AAC 音轨的帧数与时长，确认片尾没有截断。检查开头、中段、最后一个和弦及换行处。全曲的 note-on、谱面高亮、按键应在同一拍出现。
 - 打开 timeline.json。谱行的 start 按秒递增。有 keyboardSource 时，核对原画面的琴键与高亮音符同拍，检查手腕、指尖、接缝和尾奏。原视频模式不写入推算指法。自动手型模式下每只手 finger 1 为拇指，5 为小指。双手交叉、超大跨度、单手六音以上的段落要复核。复杂指法是示意，不能声称与原演奏者一致。
 - 确认天空无遮挡，流星只在景色层。可选 `--meteors sparse` 降低频率或 `--meteors off` 关闭。舞者留作独立创作步骤。
 - 如果输出为分段试片，明确持续时间。用户要求保留原录音时避免交付重新合成的音轨。
