@@ -16,6 +16,10 @@ function inspect(data) {
   const ranges = {};
   let clipped = 0;
   const bones = { samples: 0, maxRelativeError: 0 };
+  // The palm-to-knuckle segments are left out of the phalanx check, yet the
+  // pose drags a knuckle out of the palm when a fingertip is out of reach.
+  // Resting metacarpals are ~0.45 s (thumb) and ~0.74-0.78 s (digits 2-5).
+  const metacarpal = { samples: 0, maxLength: 0, peakTime: null, limit: 1.25 };
   const writtenFingering = { marked: 0, conflicts: 0 };
   const issues = [];
   let attacks = 0,
@@ -133,6 +137,18 @@ function inspect(data) {
           bones.maxRelativeError = Math.max(bones.maxRelativeError, deviation);
           if (deviation > 1e-9) record(t, 'check phalanx length ' + arm.hand + (f.j + 1));
         }
+        // Thumb metacarpal runs from its base to the knuckle; the other
+        // metacarpals run from the palm edge to the knuckle.
+        const [root, knuckle] = f.j ? [f.path[0], f.path[1]] : [f.path[1], f.path[2]];
+        const length =
+          Math.hypot(knuckle[0] - root[0], knuckle[1] - root[1], knuckle[2] - root[2]) / arm.s;
+        metacarpal.samples++;
+        if (length > metacarpal.maxLength) {
+          metacarpal.maxLength = length;
+          metacarpal.peakTime = +t.toFixed(3);
+        }
+        if (length > metacarpal.limit)
+          record(t, 'check metacarpal stretch ' + arm.hand + (f.j + 1));
         if (f.pitch === null) continue;
         contacts++;
         const [x, y] = f.path.at(-1);
@@ -175,6 +191,7 @@ function inspect(data) {
     attacks,
     missing,
     bones,
+    metacarpal: { ...metacarpal, maxLength: +metacarpal.maxLength.toFixed(4) },
     writtenFingering,
     contactFramesByFinger: contacts,
     maxProjectedKeyErrorPx: +error.toFixed(4),

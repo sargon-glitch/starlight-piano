@@ -317,6 +317,109 @@ function curvedFinger({ x, y, end, u, v, z, wristOffset, cant }, f, arm) {
   ];
 }
 
+// Signed hand-local lateral reach [lo, hi] of each fingertip from the palm
+// center, in hand units (+dir toward digit 5, -dir toward digit 1). Inside
+// these bounds the metacarpal stays near its resting length (~0.45-0.78 s)
+// instead of dragging the knuckle out of the palm.
+const REACH = [
+  [-3.15, 0.9],
+  [-3.4, 1.8],
+  [-2.9, 2.6],
+  [-2.2, 3.1],
+  [-1.4, 3.4],
+];
+const RATE = 240; // Hz of the offline palm-correction track
+// Palm shift (screen direction, hand units) that brings a fingertip at
+// screen x within reach of the palm.
+function needShift(arm, j, x) {
+  const [lo, hi] = REACH[j];
+  const dx = (arm.dir * (x - arm.px)) / arm.s;
+  return arm.dir * (Math.max(0, dx - hi) + Math.min(0, dx - lo));
+}
+// Shift that keeps every finger holding a key within reach, moving the palm
+// as little as possible. Null while no finger holds a key.
+function heldShift(arm) {
+  const held = arm.fingers.filter((f) => f.pitch !== null);
+  if (!held.length) return null;
+  // Each held finger requires dir * shift to stay inside [dx - hi, dx - lo].
+  let minShift = -Infinity,
+    maxShift = Infinity;
+  for (const f of held) {
+    const [lo, hi] = REACH[f.j];
+    const dx = (arm.dir * (f.x - arm.px)) / arm.s;
+    minShift = Math.max(minShift, dx - hi);
+    maxShift = Math.min(maxShift, dx - lo);
+  }
+  // If feasible, pick the smallest shift; on an over-wide chord, split the excess evenly.
+  const local =
+    minShift <= maxShift ? Math.max(minShift, Math.min(maxShift, 0)) : 0.5 * (minShift + maxShift);
+  return arm.dir * local;
+}
+// Plan the palm correction ahead of playback. While keys are held the palm
+// follows them; between a release and the next attack it travels from the
+// correction at the release to the correction at the attack, so a leap too
+// fast for the wrist planner moves the whole hand instead of stretching a
+// finger. Fingers in the air then stay within reach of the corrected palm.
+function planReach(hands, raw, data) {
+  const start = (data.start || 0) - 0.5;
+  const end = (data.start || 0) + (data.duration || data.frames / data.fps) + 0.5;
+  const n = Math.ceil((end - start) * RATE) + 2;
+  return hands.map((h, index) => {
+    const shift = new Float64Array(n);
+    const held = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = heldShift(raw(start + i / RATE)[index]);
+      if (v !== null) {
+        shift[i] = v;
+        held[i] = 1;
+      }
+    }
+    for (let i = 0; i < n;) {
+      if (held[i]) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < n && !held[j]) j++;
+      const before = i > 0 ? shift[i - 1] : 0,
+        after = j < n ? shift[j] : 0;
+      const gap = (j - i + 1) / RATE;
+      for (let k = i; k < j; k++) {
+        const a = (k - i + 1) / RATE,
+          b = (j - k) / RATE;
+        shift[k] =
+          gap < 0.3
+            ? mix(before, after, a / gap)
+            : mix(before * smooth(1 - a / 0.15), after * smooth(1 - b / 0.15), smooth(a / gap));
+      }
+      i = j;
+    }
+    // Round the corners where a correction starts, ends or changes hands.
+    const out = Float64Array.from(shift);
+    const half = Math.round(0.0125 * RATE);
+    for (let i = 0; i < n; i++) {
+      let sum = 0,
+        count = 0;
+      for (let k = Math.max(0, i - half); k <= Math.min(n - 1, i + half); k++) {
+        sum += shift[k];
+        count++;
+      }
+      out[i] = held[i] ? shift[i] : sum / count;
+    }
+    return { start, out };
+  });
+}
+function correctReach(arm, plan, t) {
+  const { s, fingers } = arm;
+  const u = Math.max(0, Math.min(plan.out.length - 1.001, (t - plan.start) * RATE));
+  const i = Math.floor(u);
+  arm.px += s * mix(plan.out[i], plan.out[i + 1], u - i);
+  for (const f of fingers) {
+    if (f.pitch !== null) continue;
+    f.x -= s * needShift(arm, f.j, f.x);
+  }
+}
+
 function bones(f, arm) {
   const { px, py, s, roll, yaw, flex } = arm;
   const { j, dir, w, press } = f;
@@ -398,7 +501,14 @@ function createRig(data, board) {
     return { px, py, grip };
   }
   for (const h of hands) h.plan = planArm(h, data, s, targets);
+  const reachPlans = planReach(hands, rawSample, data);
   function sample(t) {
+    const all = rawSample(t);
+    all.forEach((arm, index) => correctReach(arm, reachPlans[index], t));
+    for (const arm of all) for (const f of arm.fingers) bones(f, arm);
+    return all;
+  }
+  function rawSample(t) {
     const all = hands.map((h) => {
       const { hand, dir } = h,
         position = h.plan(t);
@@ -482,7 +592,6 @@ function createRig(data, board) {
       l.y += scale * giveL * 0.62;
       r.y += scale * giveR * 0.62;
     }
-    for (const arm of all) for (const f of arm.fingers) bones(f, arm);
     return all;
   }
   function lights(t, held) {

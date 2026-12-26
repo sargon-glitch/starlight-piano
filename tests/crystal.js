@@ -32,6 +32,8 @@ const report = inspect(piece);
 assert.equal(report.missing, 0);
 assert.equal(report.bones.samples, piece.frames * 28);
 assert(report.bones.maxRelativeError < 1e-10);
+assert.equal(report.metacarpal.samples, piece.frames * 10);
+assert(report.metacarpal.maxLength < report.metacarpal.limit, 'metacarpal stretched');
 assert.equal(report.attacks, piece.events.length);
 assert.equal(report.maxProjectedKeyErrorPx, 0);
 assert.equal(report.thumbProximityFrames, 0);

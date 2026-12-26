@@ -128,6 +128,29 @@ class CrystalTests(unittest.TestCase):
                 ]
                 self.check(Piece(notes=notes).finalize(), "held.js")
 
+    def test_fast_leaps_move_the_palm(self):
+        # Two-octave jumps every half beat are too fast for the wrist planner.
+        notes = [
+            Note(q / 2, 0.4, p + 19 * (q % 2), 80, h)
+            for q in range(12)
+            for h, p in (("L", 36), ("L", 43), ("R", 72), ("R", 79))
+        ]
+        piece = Piece(notes=notes).finalize()
+        data = plan(piece)
+        data.update(hands="crystal", fps=60, frames=round(60 * piece.duration))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "timeline.json"
+            path.write_text(json.dumps(data))
+            report = json.loads(
+                subprocess.check_output(
+                    ["node", str(ROOT / "scripts/check-hands.js"), str(path)]
+                )
+            )
+        self.assertLess(report["metacarpal"]["maxLength"], 1.0)
+        self.assertFalse([i for i in report["issues"] if "metacarpal" in i[1]])
+        self.assertLess(report["bones"]["maxRelativeError"], 1e-9)
+        self.assertEqual(report["missing"], 0)
+
     def test_thumb_web_and_reflections(self):
         # Reposition both hands between a black-key and a white-key fifth.
         notes = [
