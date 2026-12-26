@@ -28,6 +28,20 @@ node scripts/check-hands.js out/check/timeline.json
 
 `tests/thumb-web.js` 在 720p 和 1080p 下检查两只手从黑键转向白键的姿势，分别验证虎口表面、拇指根部无附加亮圈、食指仍有高光，以及塑造表面前后的关节位置一致。顺着拇指向手腕看，应该只看到一条连续的掌缘。
 
+## 1.8 的手掌可及范围
+
+`scripts/crystal-pose.js` 中的 `REACH` 为每根手指设定相对掌心的左右可及范围，单位为手模长度 `s`，负值偏向拇指，正值偏向小指。拇指、食指一侧可达 -3.15 至 -3.4，小指一侧可达 3.4，与真人手掌的张开比例一致。
+
+| 手指 | 偏向拇指 | 偏向小指 |
+| --- | ---: | ---: |
+| 1 | -3.15 | 0.9 |
+| 2 | -3.4 | 1.8 |
+| 3 | -2.9 | 2.6 |
+| 4 | -2.2 | 3.1 |
+| 5 | -1.4 | 3.4 |
+
+渲染前以 240 Hz 预先规划一条掌心修正曲线。`heldShift` 求出让所有按住的手指都落在范围内的最小平移，超宽和弦平分超出量。两次触键之间若不到 0.3 秒，掌心修正按直线过渡；更长的间隔先在 0.15 秒内放松，再移向下一组键。最后用约 25 毫秒的盒式滤波圆滑起止和换手处的拐角。悬空的手指随后收回到修正后掌心的范围内。修正只移动掌心，不改变指骨长度。
+
 ## 指法与指骨长度
 
 左右手采用同一套指号。1 是拇指，2 是食指，3 是中指，4 是无名指，5 是小指。下表按从低音到高音列出同时按下的手指。
@@ -81,6 +95,7 @@ node scripts/check-hands.js out/study/timeline.json --strip out/study/beat.png 5
 ## 核对动作
 
 - `bones.samples` 是取样的指骨节数，包含悬空和触键的手指。双手每帧共检查 28 节。`bones.maxRelativeError` 记录镜头投影前实际长度与设定长度之比偏离 1 的最大值。若大于 1e-9，查看 `issues` 标出的时间与指号。
+- `metacarpal` 检查每帧 10 根掌骨，即拇指根部到第一指节、其余四指从掌缘到指节的长度。放松时拇指约 0.45，其余约 0.74 至 0.78。`maxLength` 应低于 `limit` 1.25，超出时 `issues` 会记录 `check metacarpal stretch` 加手别与指号，`peakTime` 给出最长的时刻。
 - `writtenFingering.marked` 统计成功读取的指号数量，`writtenFingering.conflicts` 统计最终采用的指号与谱面不符的数量。另查看时间轴的 `warnings`，其中包括不能可靠归到具体音符的标记。
 
 1. 查看 `attacks` 与 `missing`。前者统计区间内的音符起音数，和弦按音分别计数。后者记录没能分配手指或触键时被占用的音。检查 `issues` 提示处的左右手分配、延音和跨手。单手同刻六音或更大跨度可能需要人工调整。
@@ -107,4 +122,4 @@ node scripts/check-hands.js out/study/timeline.json --strip out/study/beat.png 5
 
 ## 检查实现
 
-在 Skill 根目录执行 `python -m unittest discover -s tests -p 'test_crystal.py' -v`。内置测试包含谱面指法冲突、空闲和占用拇指时的重复五度、近景与远景指尖内收、帧间采样时的指骨长度、掌身宽度与弧高、两手对称性、小指侧的收窄、黑键八度复奏、时间表映射、腕部活动范围、按键出画、宽音域横移与推拉、指尖电光开关、改变帧率和跳转回放。使用 `node scripts/check-hands.js out/song/timeline.json` 检查自己的曲子。两个命令分别检查实现和具体演奏。
+在 Skill 根目录执行 `python -m unittest discover -s tests -p 'test_crystal.py' -v`。内置测试包含谱面指法冲突、空闲和占用拇指时的重复五度、近景与远景指尖内收、帧间采样时的指骨长度、快速大跳时的掌骨长度、掌身宽度与弧高、两手对称性、小指侧的收窄、黑键八度复奏、时间表映射、腕部活动范围、按键出画、宽音域横移与推拉、指尖电光开关、改变帧率和跳转回放。使用 `node scripts/check-hands.js out/song/timeline.json` 检查自己的曲子。两个命令分别检查实现和具体演奏。
