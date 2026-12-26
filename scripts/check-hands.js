@@ -7,6 +7,33 @@ const { buildCrystal } = require('./crystal');
 const { PHALANGES } = require('./crystal-pose');
 const { project } = require('./piano-camera');
 
+// Group from the first attack per hand as in fingering.solve_hand, before
+// clipping the timeline or discarding notes that could not get a finger.
+function wideChords(events, start, end) {
+  const latest = {},
+    groups = [],
+    examples = [];
+  for (const n of events) {
+    let group = latest[n.hand];
+    if (!group || n.start - group[0].start > 0.025) {
+      latest[n.hand] = group = [];
+      groups.push(group);
+    }
+    group.push(n);
+  }
+  let count = 0;
+  for (const group of groups) {
+    if (group.length < 2 || !group.some((n) => n.start < end && n.end > start)) continue;
+    const pitches = group.map((n) => n.pitch).sort((a, b) => a - b);
+    const span = pitches.at(-1) - pitches[0];
+    if (span <= 12) continue;
+    count++;
+    if (examples.length < 12)
+      examples.push({ time: group[0].start, hand: group[0].hand, pitches, span });
+  }
+  return { count, examples };
+}
+
 function inspect(data) {
   if (data.keyboardSource || data.hands === 'simple' || !data.wrists)
     throw new Error('Pass a crystal-hand timeline with generated fingerings.');
@@ -15,12 +42,26 @@ function inspect(data) {
   const motion = {};
   const ranges = {};
   let clipped = 0;
-  const bones = { samples: 0, maxRelativeError: 0 };
+  const bones = { samples: 0, onsetSamples: 0, maxRelativeError: 0 };
+  // The palm-to-knuckle segments are left out of the phalanx check, yet the
+  // pose drags a knuckle out of the palm when a fingertip is out of reach.
+  // Resting metacarpals are ~0.45 s (thumb) and ~0.74-0.78 s (digits 2-5).
+  const metacarpal = {
+    samples: 0,
+    onsetSamples: 0,
+    maxLength: 0,
+    peakTime: null,
+    peakFinger: null,
+    review: 1.2,
+    limit: 1.25,
+  };
   const writtenFingering = { marked: 0, conflicts: 0 };
   const issues = [];
   let attacks = 0,
     missing = 0,
     contacts = 0,
+    attackContacts = 0,
+    clippedAttackContacts = 0,
     error = 0,
     crowded = 0,
     peak = 0,
@@ -32,11 +73,79 @@ function inspect(data) {
     peakCameraTime = null;
   let last;
   const start = data.start || 0;
+  const end = start + data.frames / data.fps;
   const record = (time, issue) => {
-    if (issues.length < 12) issues.push([+time.toFixed(4), issue]);
+    if (issues.length < 12 && !issues.some(([, text]) => text === issue))
+      issues.push([+time.toFixed(6), issue]);
   };
+  function checkGeometry(arm, t, view, onset) {
+    const counter = onset ? 'onsetSamples' : 'samples';
+    let clip = false;
+    for (const f of arm.fingers) {
+      if (f.path.some((p) => p.some((k) => !Number.isFinite(k))))
+        throw new Error('Non-finite finger geometry at ' + t);
+      // Exclude the palm patch and thumb metacarpal. Check all moving
+      // and idle phalanges in 3D, before perspective and camera motion.
+      const lengths = PHALANGES[f.j];
+      for (const [k, length] of lengths.entries()) {
+        const joint = f.path.length - lengths.length - 1 + k;
+        const a = f.path[joint],
+          b = f.path[joint + 1];
+        const actual = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        const deviation = Math.abs(actual / (arm.s * length) - 1);
+        bones[counter]++;
+        bones.maxRelativeError = Math.max(bones.maxRelativeError, deviation);
+        if (deviation > 1e-9) record(t, 'check phalanx length ' + arm.hand + (f.j + 1));
+      }
+      // Thumb metacarpal runs from its base to the knuckle; the other
+      // metacarpals run from the palm edge to the knuckle.
+      const [root, knuckle] = f.j ? [f.path[0], f.path[1]] : [f.path[1], f.path[2]];
+      const length =
+        Math.hypot(knuckle[0] - root[0], knuckle[1] - root[1], knuckle[2] - root[2]) / arm.s;
+      metacarpal[counter]++;
+      if (length > metacarpal.maxLength) {
+        metacarpal.maxLength = length;
+        metacarpal.peakTime = +t.toFixed(6);
+        metacarpal.peakFinger = arm.hand + (f.j + 1);
+      }
+      if (f.pitch === null || (onset && f.down !== t)) continue;
+      if (onset) attackContacts++;
+      else contacts++;
+      const [x, y] = f.path.at(-1);
+      const center = board.x(coord(f.pitch), (y * 276) / 216);
+      const [sx, sy] = project(view, x, y);
+      const [cx, cy] = project(view, center, y);
+      const deviation = Math.hypot(sx - cx, sy - cy);
+      if (sx < 0 || sx >= 1280 || sy < 0 || sy >= 276) {
+        clip = true;
+        if (onset) {
+          clippedAttackContacts++;
+          record(t, 'attack outside camera');
+        }
+      }
+      error = Math.max(error, deviation);
+      if (
+        deviation > 0.05 ||
+        x < 0 ||
+        x > 1280 ||
+        (black(f.pitch) ? y < 15 || y > 126 : y < 128 || y > 216)
+      )
+        record(t, 'check key ' + f.pitch);
+    }
+    return clip;
+  }
+
+  // plan() sorts by start. Check both hands once per distinct onset, even
+  // for notes that begin and end between two rendered frames.
+  let onsetTime, onsetArms;
   for (const n of data.events) {
-    if (n.start < start || n.start >= start + data.frames / data.fps) continue;
+    if (n.start < start || n.start >= end) continue;
+    if (onsetTime !== n.start) {
+      onsetTime = n.start;
+      onsetArms = sample(onsetTime);
+      const view = camera(onsetTime);
+      for (const arm of onsetArms) checkGeometry(arm, onsetTime, view, true);
+    }
     attacks++;
     if (n.writtenFinger != null) {
       writtenFingering.marked++;
@@ -45,7 +154,7 @@ function inspect(data) {
         record(n.start, 'check written fingering ' + n.hand + ' ' + n.pitch);
       }
     }
-    const arm = sample(n.start).find((a) => a.hand === n.hand);
+    const arm = onsetArms.find((a) => a.hand === n.hand);
     const finger = arm?.fingers[n.finger - 1];
     if (!finger || finger.pitch !== n.pitch || finger.down !== n.start) {
       missing++;
@@ -117,39 +226,7 @@ function inspect(data) {
           peakTime = t;
         }
       }
-      for (const f of arm.fingers) {
-        if (f.path.some((p) => p.some((k) => !Number.isFinite(k))))
-          throw new Error('Non-finite finger geometry at ' + t);
-        // Exclude the palm patch and thumb metacarpal. Check all moving
-        // and idle phalanges in 3D, before perspective and camera motion.
-        const lengths = PHALANGES[f.j];
-        for (const [k, length] of lengths.entries()) {
-          const joint = f.path.length - lengths.length - 1 + k;
-          const a = f.path[joint],
-            b = f.path[joint + 1];
-          const actual = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-          const deviation = Math.abs(actual / (arm.s * length) - 1);
-          bones.samples++;
-          bones.maxRelativeError = Math.max(bones.maxRelativeError, deviation);
-          if (deviation > 1e-9) record(t, 'check phalanx length ' + arm.hand + (f.j + 1));
-        }
-        if (f.pitch === null) continue;
-        contacts++;
-        const [x, y] = f.path.at(-1);
-        const center = board.x(coord(f.pitch), (y * 276) / 216);
-        const [sx, sy] = project(view, x, y);
-        const [cx, cy] = project(view, center, y);
-        const deviation = Math.hypot(sx - cx, sy - cy);
-        if (sx < 0 || sx >= 1280 || sy < 0 || sy >= 276) clip = true;
-        error = Math.max(error, deviation);
-        if (
-          deviation > 0.05 ||
-          x < 0 ||
-          x > 1280 ||
-          (black(f.pitch) ? y < 15 || y > 126 : y < 128 || y > 216)
-        )
-          record(t, 'check key ' + f.pitch);
-      }
+      if (checkGeometry(arm, t, view, false)) clip = true;
     }
     if (clip) {
       if (!clipped) record(t, 'pressed fingertip outside camera');
@@ -171,10 +248,19 @@ function inspect(data) {
       palmJerkRmsPxPerFrame3: +Math.sqrt(r.squaredJerk / Math.max(1, r.count)).toFixed(3),
     };
   }
+  if (metacarpal.maxLength > metacarpal.review) {
+    const level = metacarpal.maxLength > metacarpal.limit ? 'check' : 'review';
+    record(metacarpal.peakTime, level + ' metacarpal stretch ' + metacarpal.peakFinger);
+  }
+  if (peak > 80) record(peakTime, 'review fast wrist leap');
   return {
     attacks,
+    attackContacts,
+    clippedAttackContacts,
+    wideChords: wideChords(data.events, start, end),
     missing,
     bones,
+    metacarpal: { ...metacarpal, maxLength: +metacarpal.maxLength.toFixed(4) },
     writtenFingering,
     contactFramesByFinger: contacts,
     maxProjectedKeyErrorPx: +error.toFixed(4),

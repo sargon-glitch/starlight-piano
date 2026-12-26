@@ -46,6 +46,7 @@ function cameraFor(hands, data) {
   // A uniform cubic B-spline smooths the instant when the framing reaches
   // its lateral stop. Its nonnegative weights preserve the overscan margin.
   const path = Array.from({ length: n }, (_, i) => frame(i));
+  protectContacts(path, hands, start, rate);
   return (t) => {
     const u = clamp((t - start) * rate, 1, n - 3);
     const i = Math.floor(u),
@@ -65,6 +66,43 @@ function cameraFor(hands, data) {
     return v;
   };
 }
+// During a fast handoff the smoothed camera can lag behind an outer key.
+// Back off zoom and pan together at every B-spline control that contributes
+// to the contact. The convex blend stays inside the same safe interval.
+function protectContacts(path, hands, start, rate) {
+  const gains = new Float64Array(path.length).fill(1);
+  for (const h of hands) {
+    for (const note of h.digits?.flat() || []) {
+      if (note.keyX == null) continue;
+      const x = note.keyX;
+      const from = max(0, Math.floor((note.start - start) * rate) - 1);
+      const to = min(path.length - 1, Math.floor((note.off - start) * rate) + 2);
+      for (let i = from; i <= to; i++) {
+        const { zoom, dx } = path[i];
+        // Reserve room for the fingertip and the small banking rotation.
+        const base = 640 + (x - 640) * 1.007;
+        const move = dx + (x - 640) * (zoom - 1.007);
+        if (move === 0) continue;
+        const space = move < 0 ? base - 14 : 1266 - base;
+        gains[i] = min(gains[i], max(0, space / abs(move)));
+      }
+    }
+  }
+  // Start widening before the key reaches the edge. Never weaken a bound.
+  const radius = Math.ceil(0.55 * rate);
+  path.forEach((v, i) => {
+    let gain = 1;
+    for (let j = max(0, i - radius); j <= min(path.length - 1, i + radius); j++) {
+      const d = abs(i - j) / radius;
+      gain = min(gain, gains[j] + (1 - gains[j]) * d * d * (3 - 2 * d));
+    }
+    if (gain < 1) {
+      v.zoom = 1.007 + gain * (v.zoom - 1.007);
+      v.dx *= gain;
+    }
+  });
+}
+
 function project(v, x, y) {
   return [
     640 + v.dx + (x - 640) * v.zoom - (y - 154) * v.roll,

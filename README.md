@@ -1,12 +1,14 @@
 # 暮色钢琴 · Starlight Piano
 
-[下载 v1.7.1](https://github.com/sargon-glitch/starlight-piano/archive/refs/tags/v1.7.1.zip) · [智能体使用说明](SKILL.md) · [English quick start](#english-quick-start) · [MIT](LICENSE)
+[下载 v1.8.0](https://github.com/sargon-glitch/starlight-piano/archive/refs/tags/v1.8.0.zip) · [智能体使用说明](SKILL.md) · [English quick start](#english-quick-start) · [MIT](LICENSE)
 
 把钢琴谱或独奏录音做成带声音的 MP4。上方五线谱逐音点亮，中间是晚霞中的城市与偶尔划过的流星，下方的水晶手按新曲谱演奏。左手反射暖橙键光，右手反射淡紫键光。天空保持空景，全程无舞者。
 
 ![暮色来信悬浮跟谱截帧](examples/floating.jpg)
 
 **1.7 水晶手** 固定双手共 28 节指骨的长度。虎口和拇指根部共用连续的曲面，反光从掌缘延伸到拇指侧面。按黑键五度时拇指轻轻内收，弹八度时随手掌打开。换位前手腕抬起，带动手掌移向下一组键。镜头轻微跟拍，触键的指尖亮起细电光。
+
+**1.8 水晶手换位** 手掌会提前移向下一组键，松开的手指随掌回收。快速大跳时，镜头会为靠近画面边缘的落指留出空间。检查工具同时查看视频帧和精确起音时刻，标出掌骨拉伸、快速移腕和单手超过八度的和弦。原谱和录音里的短音都保留。
 
 **如何选择手指**　两手都用 1 至 5 表示拇指到小指。左手连续弹同一组五度双音时，通常优先用小指和拇指。如果拇指需要按住更高的音，可以改用小指和食指。双谱表 MusicXML 中能明确对应到每个音的指号优先，其他位置由程序结合前后音推算。
 
@@ -18,12 +20,12 @@
 
 支持 Agent Skills 且能执行本地命令的智能体可以加载本项目。复制下面这段话给智能体即可开始。
 
-> 请从 https://github.com/sargon-glitch/starlight-piano 获取 v1.7.1，阅读 README.md 和 SKILL.md，在独立环境安装依赖。用 examples/dusk.musicxml 渲染前 6 秒的水晶手悬浮跟谱视频，运行 scripts/check-hands.js 检查触键，返回 MP4、MIDI 和 MusicXML。
+> 请从 https://github.com/sargon-glitch/starlight-piano 获取 v1.8.0，阅读 README.md 和 SKILL.md，在独立环境安装依赖。用 examples/dusk.musicxml 渲染前 6 秒的水晶手悬浮跟谱视频，运行 scripts/check-hands.js 检查触键，返回 MP4、MIDI 和 MusicXML。
 
 下载 ZIP 后，将解压出的顶层目录改名为 `starlight-piano`。使用 Git 时可以直接运行以下命令。
 
 ```bash
-git clone --depth 1 --branch v1.7.1 https://github.com/sargon-glitch/starlight-piano.git
+git clone --depth 1 --branch v1.8.0 https://github.com/sargon-glitch/starlight-piano.git
 cd starlight-piano
 ```
 
@@ -161,6 +163,8 @@ python scripts/render.py examples/dusk.musicxml --hands crystal --view floating 
 node scripts/check-hands.js out/first/timeline.json
 ```
 
+Version 1.8 plans palm travel around exact touch and release times. The camera leaves room for keys near the edges. The checker samples both video frames and exact attacks. Review `metacarpal.maxLength` above 1.20 model units, especially above 1.25. Check `wideChords` for one-hand spans over an octave and `issues` for unusually fast leaps. Inferred gestures are illustrative.
+
 Open `out/first/piano.mp4`. The same directory contains `performance.mid` and `score.musicxml`. For another piece, supply a MIDI, MusicXML or solo piano recording and choose a fresh output directory. Remove `--seconds 6` to render the whole piece. Review inferred notes and fingerings before using them for instruction. Scanned pages need optical music recognition or manual transcription first.
 
 ## 许可与第三方资源 · License
@@ -177,4 +181,4 @@ VIDEO_TEST=1 python -m unittest discover -s tests -v
 PIANO_TEST=1 VIDEO_TEST=1 python -m unittest discover -s tests -v
 ```
 
-测试覆盖虎口曲面与反光、谱面指号、双手重复五度、拇指避让、逐节指骨长度、跟谱对齐、错谱拦截、滚动镜头、和弦分音、踏板候选、小节校验、MIDI 变速及踏板、单轨分手、MusicXML 与 MXL、音符位置、手指落点、扫描件分页、音频识别与实际 MP4 编码。
+测试覆盖虎口曲面与反光、谱面指号、双手重复五度、拇指避让、逐节指骨长度、掌骨伸展、跟谱对齐、错谱拦截、滚动镜头、和弦分音、踏板候选、小节校验、MIDI 变速及踏板、单轨分手、MusicXML 与 MXL、音符位置、手指落点、扫描件分页、音频识别与实际 MP4 编码。

@@ -105,7 +105,7 @@ class CrystalTests(unittest.TestCase):
                 )
                 return json.loads(report)["writtenFingering"]
 
-        self.assertEqual(inspect(data, piece.duration), dict(marked=12, conflicts=0))
+        self.assertEqual(inspect(data, piece.duration), {"marked": 12, "conflicts": 0})
         for event in plan(piece, infer_fingers=False)["events"]:
             self.assertNotIn("finger", event)
             self.assertNotIn("writtenFinger", event)
@@ -115,7 +115,7 @@ class CrystalTests(unittest.TestCase):
         self.assertEqual([e["finger"] for e in left], [5, 1] * 4)
         conflict = read(5)
         self.assertEqual(
-            inspect(plan(conflict), conflict.duration), dict(marked=12, conflicts=4)
+            inspect(plan(conflict), conflict.duration), {"marked": 12, "conflicts": 4}
         )
         self.assertTrue(any("fingering conflict" in msg for msg in conflict.warnings))
 
@@ -127,6 +127,76 @@ class CrystalTests(unittest.TestCase):
                     Note(1, 2, pitch, 75, hand, written_finger=5),
                 ]
                 self.check(Piece(notes=notes).finalize(), "held.js")
+
+    def test_fast_leaps_move_the_palm(self):
+        # An octave and a fifth in both hands every half beat also stresses framing.
+        notes = [
+            Note(q / 2, 0.4, p + 19 * (q % 2), 80, h)
+            for q in range(12)
+            for h, p in (("L", 36), ("L", 43), ("R", 72), ("R", 79))
+        ]
+        piece = Piece(notes=notes).finalize()
+        data = plan(piece)
+        data.update(hands="crystal", fps=60, frames=round(60 * piece.duration))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "timeline.json"
+            path.write_text(json.dumps(data))
+            report = json.loads(
+                subprocess.check_output(
+                    ["node", str(ROOT / "scripts/check-hands.js"), str(path)]
+                )
+            )
+        self.assertEqual(report["clippedContactFrames"], 0)
+        self.assertEqual(report["clippedAttackContacts"], 0)
+        self.assertLess(report["motion"]["L"]["palmJerkRmsPxPerFrame3"], 3)
+        self.assertLess(report["metacarpal"]["maxLength"], 1.0)
+        self.assertFalse([i for i in report["issues"] if "metacarpal" in i[1]])
+        self.assertLess(report["bones"]["maxRelativeError"], 1e-9)
+        self.assertEqual(report["missing"], 0)
+
+    def test_off_grid_leaps_and_octave_continuity(self):
+        def timeline(notes):
+            piece = Piece(notes=notes).finalize()
+            data = plan(piece)
+            data.update(
+                hands="crystal",
+                fps=60,
+                duration=piece.duration,
+                frames=round(60 * piece.duration),
+            )
+            return data
+
+        cases = {
+            "octaves": [
+                timeline([Note(0.4, 0.7, p, 80, h) for p in (low, low + 12)])
+                for h in "LR"
+                for low in (48, 49)
+            ],
+            "leaps": [
+                timeline(
+                    [
+                        Note(0.402 + i * 0.136, 0.116, 44 + 24 * (i % 2), 80, h)
+                        for i in range(8)
+                    ]
+                )
+                for h in "LR"
+            ],
+            "short": timeline(
+                [
+                    Note(0.402, 0.006, p, 80, h)
+                    for p, h in [(48, "L"), (60, "R"), (64, "R")]
+                ]
+            ),
+            "wide": timeline([Note(0.402, 0.7, p, 80, "L") for p in (40, 60)]),
+            "ninth": timeline([Note(0.402, 0.7, p, 80, "L") for p in (48, 62)]),
+            "over": timeline([Note(0.402, 0.7, p, 80, "L") for p in (49, 65)]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cases.json"
+            path.write_text(json.dumps(cases))
+            subprocess.run(
+                ["node", str(ROOT / "tests/reach.js"), str(path)], check=True
+            )
 
     def test_thumb_web_and_reflections(self):
         # Reposition both hands between a black-key and a white-key fifth.
