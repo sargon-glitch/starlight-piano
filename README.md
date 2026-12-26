@@ -8,7 +8,7 @@
 
 **1.7 水晶手** 固定双手共 28 节指骨的长度。虎口和拇指根部共用连续的曲面，反光从掌缘延伸到拇指侧面。按黑键五度时拇指轻轻内收，弹八度时随手掌打开。换位前手腕抬起，带动手掌移向下一组键。镜头轻微跟拍，触键的指尖亮起细电光。
 
-**1.8 真实手掌比例** 每根手指相对掌心都有按真人手掌比例设定的左右可及范围，拇指一侧伸得更远，小指一侧较短。按住的键超出范围时，整只手掌以最小幅度平移过去，不再把指节从掌心里拉出来。两次触键间隔不到 0.3 秒的快速大跳按直线移掌，较长的间隔先回到放松位置再移向下一组键，转折处做短暂平滑。`scripts/check-hands.js` 新增掌骨长度检查，报告中的 `metacarpal.maxLength` 应低于 1.25。
+**1.8 水晶手换位** 手掌会提前移向下一组键，松开的手指随掌回收。快速大跳时，镜头会为靠近画面边缘的落指留出空间。检查工具同时查看视频帧和精确起音时刻，标出掌骨拉伸、快速移腕和单手超过八度的和弦。原谱和录音里的短音都保留。
 
 **如何选择手指**　两手都用 1 至 5 表示拇指到小指。左手连续弹同一组五度双音时，通常优先用小指和拇指。如果拇指需要按住更高的音，可以改用小指和食指。双谱表 MusicXML 中能明确对应到每个音的指号优先，其他位置由程序结合前后音推算。
 
@@ -163,7 +163,7 @@ python scripts/render.py examples/dusk.musicxml --hands crystal --view floating 
 node scripts/check-hands.js out/first/timeline.json
 ```
 
-Since 1.8 each fingertip has a human-proportioned lateral reach around the palm. When held keys fall outside it, the whole palm shifts the minimum distance instead of stretching a knuckle out of the hand. `check-hands.js` reports the palm-to-knuckle length as `metacarpal`; `maxLength` should stay below the 1.25 limit.
+Version 1.8 plans palm travel around exact touch and release times. The camera leaves room for keys near the edges. The checker samples both video frames and exact attacks. Review `metacarpal.maxLength` above 1.20 model units, especially above 1.25. Check `wideChords` for one-hand spans over an octave and `issues` for unusually fast leaps. Inferred gestures are illustrative.
 
 Open `out/first/piano.mp4`. The same directory contains `performance.mid` and `score.musicxml`. For another piece, supply a MIDI, MusicXML or solo piano recording and choose a fresh output directory. Remove `--seconds 6` to render the whole piece. Review inferred notes and fingerings before using them for instruction. Scanned pages need optical music recognition or manual transcription first.
 

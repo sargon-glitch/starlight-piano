@@ -12,17 +12,22 @@ def xkey(p):
     return 7 * (p // 12) + KEY[p % 12]
 
 
-def solve_hand(performance, hand, warnings):
-    sign = 1 if hand == "R" else -1
-    events = [e for e in performance if e["hand"] == hand]
-    if not events:
-        return []
-    # Make a chord for each attack, preserving fingers of overlapping held notes.
+def attack_groups(performance, hand):
     groups = []
-    for e in events:
+    for e in performance:
+        if e["hand"] != hand:
+            continue
         if not groups or e["start"] - groups[-1][0]["start"] > 0.025:
             groups.append([])
         groups[-1].append(e)
+    return groups
+
+
+def solve_hand(performance, hand, warnings):
+    sign = 1 if hand == "R" else -1
+    groups = attack_groups(performance, hand)
+    if not groups:
+        return []
     # Re-articulating a bare fifth is different from playing two notes
     # within a held chord or reaching for a later note during a legato run.
     shapes = [tuple(sorted(e["pitch"] for e in group)) for group in groups]
@@ -78,10 +83,9 @@ def solve_hand(performance, hand, warnings):
             cost, parent = (0, missed, score), 0
             if rows:
                 dt = t - rows[-1][0]
-                prev = rows[-1][1]
-
-                def transition(s):
-                    last_palm, prior, (switches, misses, base_cost), _ = s
+                candidates = []
+                for j, state in enumerate(rows[-1][1]):
+                    last_palm, prior, (switches, misses, base_cost), _ = state
                     delta = abs(palm - last_palm)
                     c = (
                         base_cost
@@ -97,9 +101,8 @@ def solve_hand(performance, hand, warnings):
                                 c += 0.65
                         elif f in prior.values() and p not in prior:
                             c += max(0, 1.4 - dt * 2)
-                    return switches, misses + missed, c
-
-                cost, parent = min((transition(s), j) for j, s in enumerate(prev))
+                    candidates.append(((switches, misses + missed, c), j))
+                cost, parent = min(candidates)
             states.append((palm, mapping, cost, parent))
         rows.append((t, states, dict(alive)))
     best = min(range(len(rows[-1][1])), key=lambda i: rows[-1][1][i][2])
@@ -110,7 +113,9 @@ def solve_hand(performance, hand, warnings):
         for p, f in mapping.items():
             if "finger" not in alive[p] or abs(t - alive[p]["start"]) < 0.026:
                 alive[p]["finger"] = f + 1
-    for event in events:
+    for event in performance:
+        if event["hand"] != hand:
+            continue
         if "writtenFinger" in event and event.get("finger") != event["writtenFinger"]:
             warnings.append(
                 f"Check fingering conflict in {hand} at {event['start']:.3f}s, "
@@ -142,13 +147,13 @@ def plan(piece, *, infer_fingers=True, window=None):
         return round(end, 6)
 
     events = [
-        dict(
-            pitch=n.p,
-            hand=n.h,
-            velocity=n.v,
-            start=round(piece.played(n)[0], 6),
-            end=key_off(n),
-        )
+        {
+            "pitch": n.p,
+            "hand": n.h,
+            "velocity": n.v,
+            "start": round(piece.played(n)[0], 6),
+            "end": key_off(n),
+        }
         for n in notes
     ]
     if infer_fingers:
@@ -161,5 +166,15 @@ def plan(piece, *, infer_fingers=True, window=None):
     wrists = {h: solve_hand(events, h, piece.warnings) for h in "LR"}
     lo, hi = min(xkey(n.p) for n in notes), max(xkey(n.p) for n in notes)
     count = min(52, max(23, int(hi - lo + 6)))
+    # In close shots the rig caps hand size at 56.8 logical pixels per
+    # unit. Showing at least 27 keys keeps the nominal hand/key ratio for
+    # chords wider than an octave without resizing the hands mid-phrase.
+    if count < 27:
+        for hand in "LR":
+            for group in attack_groups(events, hand):
+                pitches = [e["pitch"] for e in group if e.get("finger")]
+                if pitches and max(pitches) - min(pitches) > 12:
+                    count = 27
+                    break
     first = max(12, min(64 - count, round((lo + hi - count + 1) / 2)))
     return {"events": events, "wrists": wrists, "first": first, "count": count}

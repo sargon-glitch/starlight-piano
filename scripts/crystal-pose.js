@@ -60,7 +60,10 @@ function tracks(data, hand) {
       const d = abs(x - prior);
       const lead = travel(t - last, d) * smooth((d - 0.36) / 1.9);
       if (lead && t - lead < off) {
-        off = min(off, max(e.start + 0.045, t - lead));
+        // Reserve more of a very short leap for travel. Only the
+        // physical release changes, never the start or sounding duration.
+        const hold = min(0.045, max(1 / 60, (t - e.start) * 0.19));
+        off = min(off, max(e.start + hold, t - lead));
         break;
       }
     }
@@ -126,6 +129,12 @@ function wristCurve(points, digits) {
     }
     knots.push({ t: a.t, x: a.x });
   }
+  tangents(knots);
+  return knots;
+}
+
+// Harmonic slopes keep each segment inside its endpoint values.
+function tangents(knots) {
   for (let i = 0; i < knots.length; i++) {
     const a = knots[i - 1],
       b = knots[i],
@@ -136,7 +145,6 @@ function wristCurve(points, digits) {
       after = (c.x - b.x) / (c.t - b.t);
     if (before * after > 0) b.v = (2 * before * after) / (before + after);
   }
-  return knots;
 }
 
 function position({ curve }, t) {
@@ -150,6 +158,12 @@ function position({ curve }, t) {
   const speed =
     (6 * u * (1 - u) * (b.x - a.x)) / dt + (1 - u) * (1 - 3 * u) * a.v + u * (3 * u - 2) * b.v;
   return { x, lift: smooth(abs(speed) / 28), tilt: max(-1, min(1, speed / 28)) };
+}
+
+function point(e, j, board) {
+  if (!e) return [0, 0, 0, 0];
+  const y = e.raised ? [114, 103, 97, 105, 114][j] : [155, 163, 154, 163, 175][j];
+  return [board.x(coord(e.pitch), y), y, e.raised ? 1 : 0, e.velocity / 127];
 }
 
 // Continuous anticipation and release envelopes, including a lift when
@@ -181,13 +195,8 @@ function gesture(notes, t, j, board, dir) {
   const touch = a ? smooth((age + 0.01) / 0.026) * release : 0;
   const impulse = touch * Math.exp(-age / 0.172);
   const pre = b ? smooth(1 - before / 0.245) * smooth(before / 0.112) * smooth(after / 0.098) : 0;
-  function point(e) {
-    if (!e) return [0, 0, 0, 0];
-    const y = e.raised ? [114, 103, 97, 105, 114][j] : [155, 163, 154, 163, 175][j];
-    return [board.x(coord(e.pitch), y), y, e.raised ? 1 : 0, e.velocity / 127];
-  }
-  const p = point(a),
-    q = point(b);
+  const p = point(a, j, board),
+    q = point(b, j, board);
   const raised = mix(p[2], q[2], blend);
   // Refracted colour follows the audible attack, never the reach for it.
 
@@ -205,6 +214,7 @@ function gesture(notes, t, j, board, dir) {
     x: mix(p[0], q[0], blend),
     y: mix(p[1], q[1], blend),
     raised,
+    extra: mix(a?.extra || 0, b?.extra || 0, blend) * w,
     pitch: pressed ? a.pitch : null,
     down: pressed ? a.start : null,
     press: focus,
@@ -293,7 +303,8 @@ function curvedFinger({ x, y, end, u, v, z, wristOffset, cant }, f, arm) {
   const angle = 0.16 + curl * (0.94 + 0.04 * f.neighbor + 0.08 * f.pre);
   const chord = Math.sqrt(b * b + c * c + 2 * b * c * Math.cos(angle));
   const pole = [
-    1.25 * cant * (1 - 0.72 * f.w) +
+    1.25 * cant * (1 - 0.72 * f.w) -
+      0.12 * arm.dir * arm.tilt * (1 - f.w) +
       0.13 * (1 - f.w) * arm.fingers[0].w * arm.fingers[4].w -
       (0.007 + 0.003 * f.j) * (1 - f.w) +
       0.048 * arm.forward * (f.j - 2.5),
@@ -317,10 +328,8 @@ function curvedFinger({ x, y, end, u, v, z, wristOffset, cant }, f, arm) {
   ];
 }
 
-// Signed hand-local lateral reach [lo, hi] of each fingertip from the palm
-// center, in hand units (+dir toward digit 5, -dir toward digit 1). Inside
-// these bounds the metacarpal stays near its resting length (~0.45-0.78 s)
-// instead of dragging the knuckle out of the palm.
+// Signed lateral limits in model units, increasing toward the little finger.
+// These are calibrated for this rig, not anatomical measurements.
 const REACH = [
   [-3.15, 0.9],
   [-3.4, 1.8],
@@ -328,95 +337,141 @@ const REACH = [
   [-2.2, 3.1],
   [-1.4, 3.4],
 ];
-const RATE = 240; // Hz of the offline palm-correction track
-// Palm shift (screen direction, hand units) that brings a fingertip at
-// screen x within reach of the palm.
-function needShift(arm, j, x) {
-  const [lo, hi] = REACH[j];
-  const dx = (arm.dir * (x - arm.px)) / arm.s;
-  return arm.dir * (Math.max(0, dx - hi) + Math.min(0, dx - lo));
-}
-// Shift that keeps every finger holding a key within reach, moving the palm
-// as little as possible. Null while no finger holds a key.
-function heldShift(arm) {
-  const held = arm.fingers.filter((f) => f.pitch !== null);
-  if (!held.length) return null;
-  // Each held finger requires dir * shift to stay inside [dx - hi, dx - lo].
-  let minShift = -Infinity,
-    maxShift = Infinity;
-  for (const f of held) {
-    const [lo, hi] = REACH[f.j];
-    const dx = (arm.dir * (f.x - arm.px)) / arm.s;
-    minShift = Math.max(minShift, dx - hi);
-    maxShift = Math.min(maxShift, dx - lo);
+
+// Include the exact endpoints of each physical contact. A uniform grid alone
+// can miss an attack, including one visible in a sub-frame shutter sample.
+function planReach(h, data, board, s, palmAt) {
+  const start = (data.start || 0) - 0.72;
+  const length = data.duration || data.frames / data.fps || h.curve.at(-1).t - start + 1;
+  const end = start + length + 1.5;
+  const edges = new Set([start, end]);
+  const contacts = [];
+  for (const notes of h.digits) {
+    for (const e of notes) {
+      if (e.off < start || e.start > end) continue;
+      const j = e.finger - 1;
+      let [lo, hi] = REACH[j];
+      // Keep the thumb clear of the index during a large isolated leap.
+      if (
+        j === 0 &&
+        h.digits.slice(1).every((list) => {
+          const i = upper(list, e.start, 'start');
+          return !(list[i - 1]?.off > e.start || list[i]?.start < e.off);
+        })
+      )
+        hi = -1.72;
+      const x = point(e, j, board)[0];
+      e.keyX = x;
+      const a = x - h.dir * s * hi,
+        b = x - h.dir * s * lo;
+      contacts.push({ e, lo: min(a, b), hi: max(a, b) });
+      edges.add(max(start, e.start));
+      edges.add(min(end, e.off));
+    }
   }
-  // If feasible, pick the smallest shift; on an over-wide chord, split the excess evenly.
-  const local =
-    minShift <= maxShift ? Math.max(minShift, Math.min(maxShift, 0)) : 0.5 * (minShift + maxShift);
-  return arm.dir * local;
+  const times = [...edges].sort((a, b) => a - b);
+  const knots = [];
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i],
+      dt = i ? t - times[i - 1] : 0;
+    const steps = max(1, Math.round(dt * 40));
+    for (let k = 1; k <= steps; k++) {
+      const at = k === steps ? t : times[i - 1] + (dt * k) / steps;
+      const rest = palmAt(at);
+      knots.push({ t: at, rest, x: rest, lo: -Infinity, hi: Infinity });
+    }
+  }
+  function visit({ e }, callback) {
+    const first = max(0, upper(knots, e.start, 't') - 1);
+    for (let i = first; i < knots.length && knots[i].t <= e.off; i++) callback(knots[i]);
+  }
+  for (const c of contacts) {
+    visit(c, (k) => {
+      k.lo = max(k.lo, c.lo);
+      k.hi = min(k.hi, c.hi);
+    });
+  }
+  // Even an octave can exceed the nominal span in a close shot. Share
+  // excess equally. Carry it into approach and release to avoid snapping
+  // from the airborne limit to the key at the instant of contact.
+  for (const c of contacts) {
+    visit(c, (k) => {
+      if (k.lo > k.hi) c.e.extra = max(c.e.extra || 0, (k.lo - k.hi) / (2 * s));
+    });
+  }
+  const active = knots.filter((k) => k.x < k.lo || k.x > k.hi);
+  if (!active.length) return palmAt;
+  for (const k of knots) {
+    if (k.lo > k.hi) k.lo = k.hi = (k.lo + k.hi) / 2;
+  }
+  fitReach(knots);
+  tangents(knots);
+  // A hard passage near the end must not change earlier phrasing.
+  // Fade back to the original plan outside the constrained passages.
+  const path = { curve: knots };
+  return (t) => {
+    const i = upper(active, t, 't');
+    const gap = min(t - (active[i - 1]?.t ?? -Infinity), (active[i]?.t ?? Infinity) - t);
+    if (gap <= 0.12) return position(path, t).x;
+    if (gap >= 0.48) return palmAt(t);
+    return mix(position(path, t).x, palmAt(t), reachCurve((gap - 0.12) / 0.36));
+  };
 }
-// Plan the palm correction ahead of playback. While keys are held the palm
-// follows them; between a release and the next attack it travels from the
-// correction at the release to the correction at the attack, so a leap too
-// fast for the wrist planner moves the whole hand instead of stretching a
-// finger. Fingers in the air then stay within reach of the corrected palm.
-function planReach(hands, raw, data) {
-  const start = (data.start || 0) - 0.5;
-  const end = (data.start || 0) + (data.duration || data.frames / data.fps) + 0.5;
-  const n = Math.ceil((end - start) * RATE) + 2;
-  return hands.map((h, index) => {
-    const shift = new Float64Array(n);
-    const held = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      const v = heldShift(raw(start + i / RATE)[index]);
-      if (v !== null) {
-        shift[i] = v;
-        held[i] = 1;
-      }
+
+// Projected successive over-relaxation on a symmetric five-band system.
+// Penalize position and velocity changes from the phrasing plan, plus
+// acceleration of the resulting palm. Durations below 1 ms are regularized
+// in the weights only. Every sweep obeys the contact limits exactly.
+function fitReach(knots) {
+  for (let i = 0; i < knots.length; i++) {
+    const k = knots[i],
+      a = knots[i - 1];
+    k.diag = 1;
+    k.target = k.rest;
+    k.left = k.far = 0;
+    k.x = max(k.lo, min(k.hi, k.rest));
+    if (!a) continue;
+    const dt = max(0.001, k.t - a.t);
+    const w = (0.15 / dt) ** 2;
+    k.diag += w;
+    a.diag += w;
+    k.left -= w;
+    k.target += w * (k.rest - a.rest);
+    a.target -= w * (k.rest - a.rest);
+  }
+  for (let i = 1; i + 1 < knots.length; i++) {
+    const a = knots[i - 1],
+      k = knots[i],
+      b = knots[i + 1];
+    const dt = max(0.001, k.t - a.t),
+      next = max(0.001, b.t - k.t);
+    const scale = (2 * 0.069 ** 2) / (dt + next);
+    const l = scale / dt,
+      r = scale / next;
+    a.diag += l * l;
+    k.diag += (l + r) ** 2;
+    b.diag += r * r;
+    k.left -= l * (l + r);
+    b.left -= r * (l + r);
+    b.far += l * r;
+  }
+  for (let pass = 0; pass < 130; pass++) {
+    let change = 0;
+    for (let j = 0; j < knots.length; j++) {
+      const i = pass % 2 ? j : knots.length - 1 - j;
+      const k = knots[i],
+        a = knots[i + 1],
+        b = knots[i + 2];
+      let sum = 0;
+      if (i > 0) sum += k.left * knots[i - 1].x;
+      if (i > 1) sum += k.far * knots[i - 2].x;
+      if (a) sum += a.left * a.x;
+      if (b) sum += b.far * b.x;
+      const next = max(k.lo, min(k.hi, k.x + 1.56 * ((k.target - sum) / k.diag - k.x)));
+      change = max(change, abs(next - k.x));
+      k.x = next;
     }
-    for (let i = 0; i < n;) {
-      if (held[i]) {
-        i++;
-        continue;
-      }
-      let j = i;
-      while (j < n && !held[j]) j++;
-      const before = i > 0 ? shift[i - 1] : 0,
-        after = j < n ? shift[j] : 0;
-      const gap = (j - i + 1) / RATE;
-      for (let k = i; k < j; k++) {
-        const a = (k - i + 1) / RATE,
-          b = (j - k) / RATE;
-        shift[k] =
-          gap < 0.3
-            ? mix(before, after, a / gap)
-            : mix(before * smooth(1 - a / 0.15), after * smooth(1 - b / 0.15), smooth(a / gap));
-      }
-      i = j;
-    }
-    // Round the corners where a correction starts, ends or changes hands.
-    const out = Float64Array.from(shift);
-    const half = Math.round(0.0125 * RATE);
-    for (let i = 0; i < n; i++) {
-      let sum = 0,
-        count = 0;
-      for (let k = Math.max(0, i - half); k <= Math.min(n - 1, i + half); k++) {
-        sum += shift[k];
-        count++;
-      }
-      out[i] = held[i] ? shift[i] : sum / count;
-    }
-    return { start, out };
-  });
-}
-function correctReach(arm, plan, t) {
-  const { s, fingers } = arm;
-  const u = Math.max(0, Math.min(plan.out.length - 1.001, (t - plan.start) * RATE));
-  const i = Math.floor(u);
-  arm.px += s * mix(plan.out[i], plan.out[i + 1], u - i);
-  for (const f of fingers) {
-    if (f.pitch !== null) continue;
-    f.x -= s * needShift(arm, f.j, f.x);
+    if (change < 0.0001) break;
   }
 }
 
@@ -500,29 +555,25 @@ function createRig(data, board) {
     px = max(1.87 * s, min(1280 - 1.87 * s, px));
     return { px, py, grip };
   }
-  for (const h of hands) h.plan = planArm(h, data, s, targets);
-  const reachPlans = planReach(hands, rawSample, data);
-  function sample(t) {
-    const all = rawSample(t);
-    all.forEach((arm, index) => correctReach(arm, reachPlans[index], t));
-    for (const arm of all) for (const f of arm.fingers) bones(f, arm);
-    return all;
+  const plans = hands.map((h) => planArm(h, data, s, targets));
+  for (const [i, h] of hands.entries()) {
+    // Resolve opposing palms before applying the contact limits. Share the
+    // final track with the camera, the resting digits and the bone solver.
+    const palmAt = (t) => {
+      const x = plans[i](t).px;
+      if (plans.length === 1) return x;
+      const d = h.dir * (x - plans[1 - i](t).px);
+      return x + h.dir * 0.5 * max(0, 4.18 * s - d) * smooth(d / (2.5 * s));
+    };
+    const x = planReach(h, data, board, s, palmAt);
+    h.plan = (t) => ({ ...plans[i](t), px: x(t) });
   }
-  function rawSample(t) {
+  function sample(t) {
     const all = hands.map((h) => {
-      const { hand, dir } = h,
-        position = h.plan(t);
+      const { hand, dir } = h;
       const fingers = h.digits.map((notes, j) => gesture(notes, t, j, board, dir));
-      return { hand, dir, ...position, s, fingers };
+      return { hand, dir, ...h.plan(t), s, fingers };
     });
-    // Opposed palms can move outwards while their tips stay on their keys.
-    if (all.length === 2) {
-      const [l, r] = all;
-      const distance = r.px - l.px;
-      const repel = 0.5 * max(0, 4.18 * s - distance) * smooth(distance / (2.5 * s));
-      l.px -= repel;
-      r.px += repel;
-    }
     for (const arm of all) {
       const { dir, px, py, fingers, yaw, tilt } = arm;
       const flat = all.length === 2 ? (all[1].px - all[0].px) / s : 10;
@@ -539,6 +590,19 @@ function createRig(data, board) {
           f.j === 0
             ? model.fan[0] + close * 0.606 + 0.09 * arm.lift + 0.101 * arm.flex
             : model.fan[f.j] + dir * cant * (f.j === 4 ? 0.49 : 1);
+        // Return toward the natural arch when a released key falls
+        // behind a moving palm. Never move a pressed finger.
+        if (f.pitch === null && f.w) {
+          const x = (dir * (f.x - px)) / s;
+          const [lo, hi] = REACH[f.j];
+          const excess = max(0, lo - x, x - hi) - f.extra;
+          const free = smooth(excess / 2.3);
+          const lift = free * (1 - f.press ** 4);
+          const edge = max(lo - f.extra, min(hi + f.extra, x));
+          f.x = px + dir * s * mix(edge, restX, lift);
+          f.y = mix(f.y, py + s * model.curl[f.j], lift);
+          f.energy *= 1 - free;
+        }
         f.x = mix(px + dir * s * (restX - yaw * 0.58 + 0.075 * lead) + tilt * s * 0.103, f.x, f.w);
         f.y =
           mix(
@@ -591,6 +655,16 @@ function createRig(data, board) {
       r.x += scale * giveR;
       l.y += scale * giveL * 0.62;
       r.y += scale * giveR * 0.62;
+    }
+    for (const arm of all) {
+      for (const f of arm.fingers) {
+        if (f.pitch === null) {
+          const [lo, hi] = REACH[f.j];
+          const x = (arm.dir * (f.x - arm.px)) / s;
+          f.x = arm.px + arm.dir * s * max(lo - f.extra, min(hi + f.extra, x));
+        }
+        bones(f, arm);
+      }
     }
     return all;
   }
